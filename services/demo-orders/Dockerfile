@@ -4,7 +4,7 @@ COPY pom.xml .
 COPY src src
 RUN mvn -B clean package -DskipTests && cp target/*.jar /build/app.jar
 
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 WORKDIR /app
 RUN addgroup -S app && adduser -S app -G app && apk upgrade --no-cache && apk add --no-cache curl
 COPY --from=builder --chown=app:app /build/app.jar /app/app.jar
