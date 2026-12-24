@@ -1,0 +1,334 @@
+# ZeroGate Production Docker Compose (Hardened)
+# - Non-root execution, read-only root filesystems where supported, dropped Linux capabilities,
+#   no-new-privileges, explicit tmpfs mounts, resource limits, and internal-only networks.
+# - Only reverse-proxy binds public ports (80/443).
+# - All secrets fail fast when unset (${VAR:?...}).
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    volumes:
+      - zerogate_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    networks:
+      - zerogate-data
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set}"]
+    volumes:
+      - zerogate_redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:?REDIS_PASSWORD must be set} ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    networks:
+      - zerogate-data
+
+  demo-users:
+    build:
+      context: ./services/demo-users
+      dockerfile: Dockerfile
+    restart: always
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8091/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 8
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+    networks:
+      - zerogate-backend
+
+  demo-orders:
+    build:
+      context: ./services/demo-orders
+      dockerfile: Dockerfile
+    restart: always
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8092/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 8
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+    networks:
+      - zerogate-backend
+
+  management:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      args:
+        MODULE: zerogate-management
+    restart: always
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      MANAGEMENT_PORT: 8083
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      JWT_ISSUER: ${JWT_ISSUER:?JWT_ISSUER must be set}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:?JWT_AUDIENCE must be set}
+      JWT_PRIVATE_KEY_PATH: ${JWT_PRIVATE_KEY_PATH:-/run/secrets/jwt_private_key}
+      JWT_PUBLIC_KEY_PATH: ${JWT_PUBLIC_KEY_PATH:-/run/secrets/jwt_public_key}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:?FRONTEND_ORIGIN must be set}
+      ALLOWED_UPSTREAM_HOSTS: ${ALLOWED_UPSTREAM_HOSTS:-demo-users,demo-orders}
+      ALLOW_LOOPBACK_UPSTREAMS: "false"
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN must be set}
+      METRICS_SCRAPE_TOKEN: ${METRICS_SCRAPE_TOKEN:?METRICS_SCRAPE_TOKEN must be set}
+      ZEROGATE_BOOTSTRAP_ADMIN_EMAIL: ${ZEROGATE_BOOTSTRAP_ADMIN_EMAIL:?ZEROGATE_BOOTSTRAP_ADMIN_EMAIL must be set}
+      ZEROGATE_BOOTSTRAP_ADMIN_PASSWORD: ${ZEROGATE_BOOTSTRAP_ADMIN_PASSWORD:?ZEROGATE_BOOTSTRAP_ADMIN_PASSWORD must be set}
+      ZEROGATE_SEED_DEMO_DATA: "false"
+      TRUSTED_PROXY_CIDRS: ${MGMT_TRUSTED_PROXY_CIDRS:-172.28.20.0/24}
+    volumes:
+      - ./secrets/jwt_private_key.pem:/run/secrets/jwt_private_key:ro
+      - ./secrets/jwt_public_key.pem:/run/secrets/jwt_public_key:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8083/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 40s
+      retries: 8
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    networks:
+      - zerogate-data
+      - zerogate-backend
+
+  gateway:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      args:
+        MODULE: zerogate-gateway
+    restart: always
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      redis:
+        condition: service_healthy
+      management:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      GATEWAY_PORT: 8082
+      MANAGEMENT_API_URI: http://management:8083
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:?FRONTEND_ORIGIN must be set}
+      ALLOWED_UPSTREAM_HOSTS: ${ALLOWED_UPSTREAM_HOSTS:-demo-users,demo-orders}
+      ALLOW_LOOPBACK_UPSTREAMS: "false"
+      RATE_LIMIT_FAIL_CLOSED: "true"
+      METRICS_SCRAPE_TOKEN: ${METRICS_SCRAPE_TOKEN:?METRICS_SCRAPE_TOKEN must be set}
+      TRUSTED_PROXY_CIDRS: ${GATEWAY_TRUSTED_PROXY_CIDRS:-172.28.10.0/24}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8082/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 35s
+      retries: 8
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    networks:
+      - zerogate-edge
+      - zerogate-data
+      - zerogate-backend
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: always
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      gateway:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    networks:
+      - zerogate-edge
+
+  reverse-proxy:
+    image: nginx:1.30-alpine
+    user: "101:101"
+    restart: always
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - frontend
+      - gateway
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./frontend/nginx-main.conf:/etc/nginx/nginx.conf:ro
+      - ./infrastructure/nginx/nginx.prod.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./infrastructure/nginx/certs:/etc/nginx/certs:ro
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    networks:
+      - zerogate-edge
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    restart: always
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+    volumes:
+      - ./infrastructure/prometheus/prometheus.prod.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./secrets/metrics_scrape_token:/run/secrets/metrics_scrape_token:ro
+      - zerogate_promdata:/prometheus
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    networks:
+      - zerogate-backend
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    restart: always
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER must be set}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - zerogate_grafanadata:/var/lib/grafana
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    networks:
+      - zerogate-backend
+
+volumes:
+  zerogate_pgdata:
+  zerogate_redisdata:
+  zerogate_promdata:
+  zerogate_grafanadata:
+
+networks:
+  zerogate-edge:
+    ipam:
+      config:
+        - subnet: 172.28.10.0/24
+  zerogate-data:
+    internal: true
+  zerogate-backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.20.0/24

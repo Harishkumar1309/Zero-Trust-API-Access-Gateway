@@ -1,0 +1,140 @@
+name: ZeroGate CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Secret Scanning (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  backend:
+    name: Backend Build, Unit & Testcontainers Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: Setup Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Compile and run unit + Testcontainers integration tests
+        run: mvn -f backend/pom.xml -B clean test
+
+      - name: Package demo services
+        run: |
+          mvn -f services/demo-users/pom.xml -B package -DskipTests
+          mvn -f services/demo-orders/pom.xml -B package -DskipTests
+
+      - name: Package backend artifacts
+        run: mvn -f backend/pom.xml -B package -DskipTests
+
+  frontend:
+    name: Frontend Lint, Test, Audit & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Type check / Lint
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Run unit tests (Vitest)
+        working-directory: frontend
+        run: npm test
+
+      - name: Build production bundle
+        working-directory: frontend
+        run: npm run build
+
+      - name: Full dependency vulnerability audit (runtime + dev)
+        working-directory: frontend
+        run: npm audit --audit-level=high
+
+  docker-and-scan:
+    name: Docker Build, Compose Validation & Trivy Scan
+    needs: [secret-scan, backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: Build Docker images
+        run: |
+          docker build --build-arg MODULE=zerogate-management -t zerogate-management:${{ github.sha }} ./backend
+          docker build --build-arg MODULE=zerogate-gateway -t zerogate-gateway:${{ github.sha }} ./backend
+          docker build -t zerogate-frontend:${{ github.sha }} ./frontend
+          docker build -t zerogate-demo-users:${{ github.sha }} ./services/demo-users
+          docker build -t zerogate-demo-orders:${{ github.sha }} ./services/demo-orders
+
+      - name: Validate Compose configurations
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          ! docker compose -f docker-compose.prod.yml config -q 2>/dev/null
+
+      - name: Trivy vulnerability, misconfig & EOSL scan (all images)
+        run: |
+          mkdir -p sbom trivy-reports
+          FAILED=0
+          for img in zerogate-gateway zerogate-management zerogate-frontend zerogate-demo-users zerogate-demo-orders; do
+            echo "=== Generating CycloneDX SBOM for ${img}:${{ github.sha }} ==="
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/sbom:/out" \
+              aquasec/trivy:0.77.0 image --format cyclonedx --output "/out/${img}.cdx.json" --quiet "${img}:${{ github.sha }}"
+
+            echo "=== Reporting all findings (incl. unfixed) for ${img}:${{ github.sha }} ==="
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/trivy-reports:/out" \
+              aquasec/trivy:0.77.0 image --scanners vuln,misconfig --severity CRITICAL,HIGH,MEDIUM,LOW \
+              --format json --output "/out/${img}.json" --no-progress "${img}:${{ github.sha }}"
+
+            echo "=== Enforcing CRITICAL/HIGH gate (all findings, no --ignore-unfixed) for ${img}:${{ github.sha }} ==="
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              aquasec/trivy:0.77.0 image --scanners vuln,misconfig --severity CRITICAL,HIGH \
+              --exit-code 1 --no-progress "${img}:${{ github.sha }}" || FAILED=1
+          done
+          if [ "$FAILED" -ne 0 ]; then
+            echo "One or more images failed the CRITICAL/HIGH security gate. Inspect uploaded reports and SBOMs."
+            exit 1
+          fi
+
+      - name: Upload CycloneDX SBOM & Trivy reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: security-sbom-and-trivy-reports
+          retention-days: 30
+          path: |
+            sbom/
+            trivy-reports/
+          if-no-files-found: warn

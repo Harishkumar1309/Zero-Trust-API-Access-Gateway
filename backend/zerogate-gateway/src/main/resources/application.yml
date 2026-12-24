@@ -1,0 +1,92 @@
+server:
+  port: ${GATEWAY_PORT:8082}
+  shutdown: graceful
+
+spring:
+  application:
+    name: zerogate-gateway
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_HOST_PORT:${REDIS_PORT:6380}}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2s
+  cloud:
+    gateway:
+      server:
+        webflux:
+          globalcors:
+            cors-configurations:
+              '[/**]':
+                allowedOrigins:
+                  - ${FRONTEND_ORIGIN:http://localhost:5175}
+                allowedMethods:
+                  - GET
+                  - POST
+                  - PUT
+                  - PATCH
+                  - DELETE
+                  - OPTIONS
+                allowedHeaders:
+                  - Authorization
+                  - Content-Type
+                  - X-API-Key
+                  - X-Correlation-Id
+                  - X-Tenant-Id
+                exposedHeaders:
+                  - X-Correlation-Id
+                  - X-ZeroGate-Decision
+                  - X-ZeroGate-Policy
+                  - X-RateLimit-Limit
+                  - X-RateLimit-Remaining
+                  - X-RateLimit-Reset
+                allowCredentials: true
+                maxAge: 3600
+          httpclient:
+            connect-timeout: 5000
+            response-timeout: 15s
+          default-filters:
+            - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials, RETAIN_UNIQUE
+          routes:
+            - id: management-api
+              uri: ${MANAGEMENT_API_URI:http://localhost:8083}
+              predicates:
+                - Path=/api/v1/**,/swagger-ui/**,/swagger-ui.html,/v3/api-docs/**
+            - id: dynamic-protected-gateway
+              uri: http://127.0.0.1:9
+              predicates:
+                - Path=/gateway/**
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: when_authorized
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+zerogate:
+  security:
+    allowed-upstream-hosts: ${ALLOWED_UPSTREAM_HOSTS:demo-users,demo-orders,localhost,127.0.0.1}
+    allow-loopback-upstreams: ${ALLOW_LOOPBACK_UPSTREAMS:true}
+    trusted-proxy-cidrs: ${TRUSTED_PROXY_CIDRS:127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+    rate-limit-fail-closed: ${RATE_LIMIT_FAIL_CLOSED:true}
+    metrics-scrape-token: ${METRICS_SCRAPE_TOKEN:}
+    default-rate-limit-requests: ${DEFAULT_RATE_LIMIT_REQUESTS:120}
+    default-rate-limit-window-seconds: ${DEFAULT_RATE_LIMIT_WINDOW_SECONDS:60}
+    default-rate-limit-burst: ${DEFAULT_RATE_LIMIT_BURST:150}
+  threat:
+    auth-failure-alert-threshold: 5
+    auth-failure-block-threshold: 10
+    authz-deny-alert-threshold: 8
+    volume-alert-threshold: 120
+    window-seconds: 60
+    temp-block-seconds: 900

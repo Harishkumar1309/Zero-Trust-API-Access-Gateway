@@ -1,0 +1,10 @@
+server:
+  port: ${PORT:8092}
+spring:
+  application:
+    name: demo-orders
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

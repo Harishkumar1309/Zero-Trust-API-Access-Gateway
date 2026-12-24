@@ -1,0 +1,63 @@
+{
+  "title": "ZeroGate Security Gateway Overview",
+  "uid": "zerogate-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Gateway Access Decisions (req/s)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        { "expr": "sum by (decision) (rate(zerogate_gateway_decisions_total[1m]))", "legendFormat": "{{decision}}" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "HTTP Server Request Rate by Service",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        { "expr": "sum by (application) (rate(http_server_requests_seconds_count[1m]))", "legendFormat": "{{application}}" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Total Allowed Decisions",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 8 },
+      "targets": [
+        { "expr": "sum(zerogate_gateway_decisions_total{decision=\"ALLOW\"})" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Total Denied Decisions",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 8 },
+      "targets": [
+        { "expr": "sum(zerogate_gateway_decisions_total{decision=\"DENY\"})" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Rate Limited Requests",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 8 },
+      "targets": [
+        { "expr": "sum(zerogate_gateway_decisions_total{decision=\"RATE_LIMITED\"})" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "JVM Memory Used (MB)",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 8 },
+      "targets": [
+        { "expr": "sum by (application) (jvm_memory_used_bytes{area=\"heap\"}) / 1024 / 1024", "legendFormat": "{{application}}" }
+      ]
+    }
+  ]
+}

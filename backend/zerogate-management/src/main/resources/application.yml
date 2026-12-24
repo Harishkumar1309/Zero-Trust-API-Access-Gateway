@@ -1,0 +1,91 @@
+server:
+  port: ${MANAGEMENT_PORT:8083}
+  shutdown: graceful
+
+spring:
+  application:
+    name: zerogate-management
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5433}/${POSTGRES_DB:zerogate}
+    username: ${POSTGRES_USER:zerogate_app}
+    password: ${POSTGRES_PASSWORD:zerogate_dev_password}
+    hikari:
+      maximum-pool-size: 15
+      minimum-idle: 3
+      connection-timeout: 15000
+      idle-timeout: 300000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+        format_sql: false
+  flyway:
+    enabled: true
+    baseline-on-migrate: false
+    locations: classpath:db/migration
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_HOST_PORT:${REDIS_PORT:6380}}
+      password: ${REDIS_PASSWORD:}
+      timeout: 3s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: when_authorized
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: alpha
+
+zerogate:
+  auth:
+    allow-self-registration: ${ZEROGATE_ALLOW_SELF_REGISTRATION:true}
+  jwt:
+    require-external-keys: ${JWT_REQUIRE_EXTERNAL_KEYS:false}
+    issuer: ${JWT_ISSUER:https://auth.zerogate.local}
+    audience: ${JWT_AUDIENCE:zerogate-api}
+    access-ttl-minutes: ${JWT_ACCESS_TTL_MINUTES:15}
+    refresh-ttl-days: ${JWT_REFRESH_TTL_DAYS:7}
+    private-key-path: ${JWT_PRIVATE_KEY_PATH:}
+    public-key-path: ${JWT_PUBLIC_KEY_PATH:}
+  security:
+    frontend-origin: ${FRONTEND_ORIGIN:http://localhost:5175}
+    internal-service-token: ${INTERNAL_SERVICE_TOKEN:dev-internal-token-change-in-production-32chars}
+    allowed-upstream-hosts: ${ALLOWED_UPSTREAM_HOSTS:demo-users,demo-orders,localhost,127.0.0.1}
+    allow-loopback-upstreams: ${ALLOW_LOOPBACK_UPSTREAMS:true}
+    trusted-proxy-cidrs: ${TRUSTED_PROXY_CIDRS:127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+    metrics-scrape-token: ${METRICS_SCRAPE_TOKEN:}
+  bootstrap:
+    admin-email: ${ZEROGATE_BOOTSTRAP_ADMIN_EMAIL:admin@zerogate.local}
+    admin-password: ${ZEROGATE_BOOTSTRAP_ADMIN_PASSWORD:Admin@ZeroGate2025!}
+    admin-name: ${ZEROGATE_BOOTSTRAP_ADMIN_NAME:ZeroGate Admin}
+    seed-demo-data: ${ZEROGATE_SEED_DEMO_DATA:true}
+    demo-users-uri: ${DEMO_USERS_URI:http://demo-users:8091}
+    demo-orders-uri: ${DEMO_ORDERS_URI:http://demo-orders:8092}
+  audit:
+    stream-consumer-enabled: ${AUDIT_STREAM_CONSUMER_ENABLED:true}
+    poll-interval-ms: 1000
+    batch-size: 50
+  snapshot:
+    sync-interval-ms: 30000

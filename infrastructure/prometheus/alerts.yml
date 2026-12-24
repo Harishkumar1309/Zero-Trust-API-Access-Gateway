@@ -1,0 +1,47 @@
+groups:
+  - name: zerogate-security-and-availability
+    rules:
+      - alert: ZeroGateServiceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ZeroGate service {{ $labels.job }} is unreachable"
+          description: "Prometheus failed to scrape {{ $labels.instance }} for more than 1 minute."
+
+      - alert: ZeroGateHighDenySpike
+        expr: sum(rate(zerogate_gateway_decisions_total{decision="DENY"}[5m])) > 10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated authorization/authentication denial rate"
+          description: "Gateway is denying more than 10 requests/sec over the last 5 minutes."
+
+      - alert: ZeroGateRateLimiterUnavailable
+        expr: sum(increase(zerogate_gateway_decisions_total{outcome="rate_limiter_unavailable"}[2m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis rate limiter unavailable (fail-closed active)"
+          description: "Gateway is returning 503 because the distributed Redis rate limiter cannot be reached."
+
+      - alert: ZeroGateHighRateLimitRejections
+        expr: sum(rate(zerogate_gateway_decisions_total{decision="RATE_LIMITED"}[5m])) > 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High rate-limit rejection volume"
+          description: "More than 5 requests/sec are being rejected with HTTP 429."
+
+      - alert: ZeroGateHighJvmHeapUsage
+        expr: (sum by (application) (jvm_memory_used_bytes{area="heap"}) / sum by (application) (jvm_memory_max_bytes{area="heap"})) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High JVM heap usage on {{ $labels.application }}"
+          description: "Heap utilization exceeded 85% for 5 minutes."

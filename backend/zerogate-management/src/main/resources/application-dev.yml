@@ -1,0 +1,8 @@
+spring:
+  jpa:
+    show-sql: false
+
+logging:
+  level:
+    com.zerogate: DEBUG
+    org.springframework.security: INFO

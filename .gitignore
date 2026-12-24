@@ -1,0 +1,62 @@
+# Environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+!infrastructure/docker/*.example
+
+# Java / Maven
+**/target/
+*.class
+*.jar
+!**/gradle-wrapper.jar
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+# Node / Frontend
+node_modules/
+dist/
+coverage/
+.vite/
+playwright-report/
+test-results/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Local secrets & runtime data
+secrets/
+data/
+postgres_data/
+redis_data/
+
+# TypeScript build cache
+*.tsbuildinfo
+
+# IDE modernization agent hooks
+.github/modernize/
+
+# Certificates and keystores
+*.crt
+*.p12
+*.jks
+*.pfx
+
+# Database backups
+*.dump
+*.sql.gz
+zerogate-*.dump.sha256
+backups/
+
+# Generated security artifacts
+sbom/
+trivy-reports/
+
+# Local TLS certificates
+infrastructure/nginx/certs/

@@ -1,0 +1,23 @@
+zerogate:
+  jwt:
+    require-external-keys: true
+  auth:
+    allow-self-registration: false
+  security:
+    allow-loopback-upstreams: false
+    internal-service-token: ${INTERNAL_SERVICE_TOKEN}
+    metrics-scrape-token: ${METRICS_SCRAPE_TOKEN}
+  bootstrap:
+    seed-demo-data: false
+    admin-password: ${ZEROGATE_BOOTSTRAP_ADMIN_PASSWORD}
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+logging:
+  level:
+    root: INFO
+    com.zerogate: INFO
