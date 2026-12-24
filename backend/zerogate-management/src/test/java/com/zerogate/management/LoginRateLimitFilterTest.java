@@ -192,4 +192,137 @@ class LoginRateLimitFilterTest {
         assertThat(resFalsified.getStatus()).isEqualTo(413);
         assertThat(chainFalsified.getRequest()).isNull();
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void enforcesBoundedFailClosedFallbackOnRedisOomWithoutLeakingDetails() throws Exception {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.execute(any(RedisScript.class), anyList(), any()))
+                .thenThrow(new org.springframework.data.redis.RedisSystemException(
+                        "OOM command not allowed when used memory > 'maxmemory' on redis://10.0.0.99:6379",
+                        new RuntimeException("ERR OOM")));
+
+        LoginRateLimitFilter filter = new LoginRateLimitFilter(redis, 2, 60);
+
+        for (int i = 0; i < 2; i++) {
+            var req = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+            req.setRemoteAddr("198.51.100.44");
+            var res = new MockHttpServletResponse();
+            filter.doFilter(req, res, new MockFilterChain());
+            assertThat(res.getStatus()).isEqualTo(200);
+        }
+
+        var blockedReq = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        blockedReq.setRemoteAddr("198.51.100.44");
+        var blockedRes = new MockHttpServletResponse();
+        filter.doFilter(blockedReq, blockedRes, new MockFilterChain());
+        assertThat(blockedRes.getStatus()).isEqualTo(429);
+        assertThat(blockedRes.getHeader("Retry-After")).isEqualTo("60");
+        assertThat(blockedRes.getContentAsString())
+                .contains("RATE_LIMITED")
+                .doesNotContain("OOM")
+                .doesNotContain("maxmemory")
+                .doesNotContain("10.0.0.99")
+                .doesNotContain("RedisSystemException");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void fallbackFailsClosedWhenCapacityExhaustedWithoutEvictingActiveCounters() throws Exception {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.execute(any(RedisScript.class), anyList(), any())).thenThrow(new RuntimeException("Redis down"));
+
+        // Capacity = 2 active keys, limit = 2 attempts per key
+        LoginRateLimitFilter filter = new LoginRateLimitFilter(redis, 2, 60, 2);
+
+        // Fill capacity with two distinct active clients
+        for (String ip : List.of("198.51.100.1", "198.51.100.2")) {
+            var req = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+            req.setRemoteAddr(ip);
+            var res = new MockHttpServletResponse();
+            filter.doFilter(req, res, new MockFilterChain());
+            assertThat(res.getStatus()).isEqualTo(200);
+        }
+
+        // Unseen 3rd key MUST fail closed (429) rather than evicting an active counter
+        var thirdReq = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        thirdReq.setRemoteAddr("198.51.100.3");
+        var thirdRes = new MockHttpServletResponse();
+        filter.doFilter(thirdReq, thirdRes, new MockFilterChain());
+        assertThat(thirdRes.getStatus()).isEqualTo(429);
+
+        // Existing active key #1 still tracks its count accurately (2nd allowed, 3rd blocked)
+        var req1b = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        req1b.setRemoteAddr("198.51.100.1");
+        var res1b = new MockHttpServletResponse();
+        filter.doFilter(req1b, res1b, new MockFilterChain());
+        assertThat(res1b.getStatus()).isEqualTo(200);
+
+        var req1c = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        req1c.setRemoteAddr("198.51.100.1");
+        var res1c = new MockHttpServletResponse();
+        filter.doFilter(req1c, res1c, new MockFilterChain());
+        assertThat(res1c.getStatus()).isEqualTo(429);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void fallbackPurgesExpiredEntriesBeforeRejectingNewKeys() throws Exception {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.execute(any(RedisScript.class), anyList(), any())).thenThrow(new RuntimeException("Redis down"));
+
+        LoginRateLimitFilter filter = new LoginRateLimitFilter(redis, 2, 1, 1);
+
+        var req1 = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        req1.setRemoteAddr("198.51.100.10");
+        var res1 = new MockHttpServletResponse();
+        filter.doFilter(req1, res1, new MockFilterChain());
+        assertThat(res1.getStatus()).isEqualTo(200);
+
+        // Wait until the 1s window expires
+        Thread.sleep(1100);
+
+        var req2 = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        req2.setRemoteAddr("198.51.100.20");
+        var res2 = new MockHttpServletResponse();
+        filter.doFilter(req2, res2, new MockFilterChain());
+        assertThat(res2.getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void fallbackEnforcesLimitUnderConcurrentRequests() throws Exception {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.execute(any(RedisScript.class), anyList(), any())).thenThrow(new RuntimeException("Redis down"));
+
+        LoginRateLimitFilter filter = new LoginRateLimitFilter(redis, 5, 60);
+        int totalRequests = 20;
+        var allowed = new java.util.concurrent.atomic.AtomicInteger();
+        var rejected = new java.util.concurrent.atomic.AtomicInteger();
+        var latch = new java.util.concurrent.CountDownLatch(1);
+        var done = new java.util.concurrent.CountDownLatch(totalRequests);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(totalRequests)) {
+            for (int i = 0; i < totalRequests; i++) {
+                pool.submit(() -> {
+                    try {
+                        latch.await();
+                        var req = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+                        req.setRemoteAddr("198.51.100.99");
+                        var res = new MockHttpServletResponse();
+                        filter.doFilter(req, res, new MockFilterChain());
+                        if (res.getStatus() == 200) allowed.incrementAndGet();
+                        else if (res.getStatus() == 429) rejected.incrementAndGet();
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            latch.countDown();
+            done.await();
+        }
+        assertThat(allowed.get()).isEqualTo(5);
+        assertThat(rejected.get()).isEqualTo(15);
+    }
 }

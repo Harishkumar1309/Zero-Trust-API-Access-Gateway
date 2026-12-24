@@ -61,6 +61,25 @@ public class AuditService {
 
     @Transactional
     public void recordFromGateway(AuditEventMessage msg) {
+        recordFromGateway(msg, null);
+    }
+
+    /**
+     * Persists a gateway audit event (and companion threat alert if applicable)
+     * in a single PostgreSQL transaction. When {@code streamRecordId} is provided,
+     * duplicate deliveries are skipped idempotently and return {@code false}.
+     *
+     * @return {@code true} if newly persisted, {@code false} if already present.
+     */
+    @Transactional
+    public boolean recordFromGateway(AuditEventMessage msg, String streamRecordId) {
+        String normalizedRecordId = (streamRecordId != null && !streamRecordId.isBlank())
+                ? truncate(streamRecordId.trim(), 64)
+                : null;
+        if (normalizedRecordId != null && eventRepository.existsByStreamRecordId(normalizedRecordId)) {
+            return false;
+        }
+
         SecurityEventEntity entity = new SecurityEventEntity();
         entity.setTenantId(msg.tenantId());
         entity.setClientId(msg.clientId());
@@ -71,6 +90,7 @@ public class AuditService {
         entity.setDecision(msg.decision());
         entity.setReason(truncate(msg.reason(), 500));
         entity.setSourceIp(msg.sourceIp());
+        entity.setStreamRecordId(normalizedRecordId);
         entity.setMetadata(CryptoUtils.sanitizeMetadata(msg.metadata()));
         entity.setCreatedAt(msg.createdAt() != null ? msg.createdAt() : Instant.now());
         eventRepository.save(entity);
@@ -81,6 +101,7 @@ public class AuditService {
             alert.setClientId(msg.clientId());
             alert.setCorrelationId(msg.correlationId());
             alert.setSourceIp(msg.sourceIp());
+            alert.setStreamRecordId(normalizedRecordId);
             alert.setThreatType(msg.eventType());
             String severity = msg.metadata() != null && msg.metadata().get("severity") != null
                     ? String.valueOf(msg.metadata().get("severity")) : "MEDIUM";
@@ -94,6 +115,15 @@ public class AuditService {
             threatAlertRepository.save(alert);
             log.warn("Threat alert recorded: type={} severity={} ip={}", msg.eventType(), severity, msg.sourceIp());
         }
+        return true;
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isStreamRecordPersisted(String streamRecordId) {
+        if (streamRecordId == null || streamRecordId.isBlank()) {
+            return false;
+        }
+        return eventRepository.existsByStreamRecordId(truncate(streamRecordId.trim(), 64));
     }
 
     private static String truncate(String s, int max) {

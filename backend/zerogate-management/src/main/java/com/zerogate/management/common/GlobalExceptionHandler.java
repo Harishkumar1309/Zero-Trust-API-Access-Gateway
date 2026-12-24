@@ -1,5 +1,7 @@
 package com.zerogate.management.common;
 
+import com.zerogate.common.CorrelationIdUtils;
+import com.zerogate.common.ZeroGateConstants;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -72,7 +74,9 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ErrorResponse> handleIntegrity(DataIntegrityViolationException ex, HttpServletRequest request) {
-        log.warn("Data integrity violation on {}: {}", request.getRequestURI(), ex.getMostSpecificCause().getMessage());
+        log.warn("Data integrity violation on {} ({})",
+                CorrelationIdUtils.sanitizeForLog(request.getRequestURI()),
+                ex.getClass().getSimpleName());
         return ResponseEntity.status(HttpStatus.CONFLICT).body(new ErrorResponse(
                 Instant.now(),
                 409,
@@ -99,7 +103,13 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleUnexpected(Exception ex, HttpServletRequest request) {
-        log.error("Unhandled error on {}", request.getRequestURI(), ex);
+        Object corrAttr = request.getAttribute(ZeroGateConstants.HEADER_CORRELATION_ID);
+        String corr = corrAttr instanceof String s ? CorrelationIdUtils.sanitizeForLog(s) : "unknown";
+        log.error("Unhandled {} on {} [correlationId={}]",
+                ex.getClass().getSimpleName(),
+                CorrelationIdUtils.sanitizeForLog(request.getRequestURI()),
+                corr,
+                ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(new ErrorResponse(
                 Instant.now(),
                 500,

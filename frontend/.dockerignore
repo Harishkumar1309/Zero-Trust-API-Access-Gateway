@@ -1,0 +1,73 @@
+# Version control & CI metadata
+.git
+.gitignore
+.gitattributes
+.github
+
+# Environment files & secrets
+.env
+.env.*
+*.env
+secrets/
+*.pem
+*.key
+*.crt
+*.cer
+*.csr
+*.der
+*.p12
+*.jks
+*.pfx
+*.keystore
+*.truststore
+id_rsa*
+id_ed25519*
+
+# Dependencies, build outputs & caches
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.vite/
+*.tsbuildinfo
+target/
+**/target/
+
+# Test & coverage artifacts
+coverage/
+**/coverage/
+test-results/
+**/test-results/
+playwright-report/
+**/playwright-report/
+
+# Logs, temporary & backup files
+*.log
+logs/
+*.tmp
+*.bak
+*.orig
+*.swp
+*.swo
+*~
+
+# Local data, backups & security reports
+data/
+backups/
+*.dump
+*.sql.gz
+*.sha256
+*.db
+*.sqlite
+*.sqlite3
+sbom/
+trivy-reports/
+
+# IDE & OS metadata
+.idea/
+.vscode/
+*.iml
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini

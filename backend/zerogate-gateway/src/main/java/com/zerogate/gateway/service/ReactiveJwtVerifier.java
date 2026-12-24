@@ -4,6 +4,8 @@ import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.crypto.RSASSAVerifier;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.zerogate.common.TenantRoleClaimParser;
+import com.zerogate.common.ZeroGateConstants;
 import org.springframework.stereotype.Service;
 
 import java.security.KeyFactory;
@@ -24,9 +26,26 @@ public class ReactiveJwtVerifier {
             UUID userId,
             String subject,
             String email,
-            List<String> roles,
-            List<UUID> tenantIds
-    ) {}
+            boolean platformAdmin,
+            List<UUID> tenantIds,
+            Map<UUID, Set<String>> tenantRoles
+    ) {
+        /**
+         * Returns only the validated roles assigned specifically to {@code tenantId}
+         * (plus {@code PLATFORM_ADMIN} if the caller holds platform-level admin privilege).
+         * Never leaks roles from other tenants.
+         */
+        public List<String> rolesForTenant(UUID tenantId) {
+            Set<String> scoped = TenantRoleClaimParser.rolesForTenant(tenantRoles, tenantId);
+            if (!platformAdmin) {
+                return List.copyOf(scoped);
+            }
+            Set<String> combined = new LinkedHashSet<>();
+            combined.add(ZeroGateConstants.ROLE_PLATFORM_ADMIN);
+            combined.addAll(scoped);
+            return List.copyOf(combined);
+        }
+    }
 
     private record KeyState(RSAPublicKey publicKey, String issuer, String audience, String pem) {}
 
@@ -88,22 +107,21 @@ public class ReactiveJwtVerifier {
                 userId = UUID.fromString(claims.getSubject());
             } catch (Exception ignored) {}
 
-            List<String> roles = claims.getStringListClaim("roles");
-            List<String> rawTenants = claims.getStringListClaim("tenant_ids");
-            List<UUID> tenantIds = new ArrayList<>();
-            if (rawTenants != null) {
-                for (String t : rawTenants) {
-                    try {
-                        tenantIds.add(UUID.fromString(t));
-                    } catch (Exception ignored) {}
-                }
-            }
+            List<String> flatRoles = claims.getStringListClaim("roles");
+            boolean platformAdmin = flatRoles != null && flatRoles.contains(ZeroGateConstants.ROLE_PLATFORM_ADMIN);
+
+            // Derive tenant membership & per-tenant roles strictly from validated tenant_roles.
+            // Never fall back to raw tenant_ids or flattened roles for tenant-scoped authorization.
+            Map<UUID, Set<String>> tenantRoles = TenantRoleClaimParser.parse(claims.getClaim("tenant_roles"));
+            List<UUID> tenantIds = List.copyOf(TenantRoleClaimParser.authorizedTenantIds(tenantRoles));
+
             return new VerifiedPrincipal(
                     userId,
                     claims.getSubject(),
                     claims.getStringClaim("email"),
-                    roles == null ? List.of() : roles,
-                    tenantIds
+                    platformAdmin,
+                    tenantIds,
+                    tenantRoles
             );
         } catch (IllegalArgumentException e) {
             throw e;

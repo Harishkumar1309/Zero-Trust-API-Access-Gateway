@@ -19,7 +19,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -67,15 +70,14 @@ public class DashboardController {
         var user = security.currentUser();
         Instant since = Instant.now().minus(Math.max(1, Math.min(hours, 720)), ChronoUnit.HOURS);
 
-        long totalRequests;
-        long allowed;
-        long denied;
-        long rateLimited;
-        long blocked;
+        long totalRequests = 0L;
+        long allowed = 0L;
+        long denied = 0L;
+        long rateLimited = 0L;
+        long blocked = 0L;
         long activeClients;
         long activeTenants;
         long openThreats;
-
         long activePolicies;
         long activeRoutes;
         long activeBlockedIps;
@@ -83,38 +85,62 @@ public class DashboardController {
         Instant now = Instant.now();
 
         if (user.isPlatformAdmin()) {
-            totalRequests = eventRepository.countByCreatedAtAfter(since);
-            allowed = eventRepository.countByDecisionAndCreatedAtAfter("ALLOW", since);
-            denied = eventRepository.countByDecisionAndCreatedAtAfter("DENY", since);
-            rateLimited = eventRepository.countByDecisionAndCreatedAtAfter("RATE_LIMITED", since);
-            blocked = eventRepository.countByDecisionAndCreatedAtAfter("BLOCKED", since);
+            List<Object[]> decisionRows = eventRepository.countByDecisionSince(since);
+            for (Object[] row : decisionRows) {
+                long cnt = toLong(row[1]);
+                totalRequests += cnt;
+                switch (String.valueOf(row[0])) {
+                    case "ALLOW" -> allowed += cnt;
+                    case "DENY" -> denied += cnt;
+                    case "RATE_LIMITED" -> rateLimited += cnt;
+                    case "BLOCKED" -> blocked += cnt;
+                    default -> { /* counted in totalRequests only */ }
+                }
+            }
             activeClients = clientRepository.countByStatus("ACTIVE");
             activeTenants = tenantRepository.countByStatus("ACTIVE");
             openThreats = threatRepository.countByStatus("OPEN");
-            activePolicies = policyRepository.findAll().stream().filter(p -> p.isEnabled()).count();
-            activeRoutes = routeRepository.findAll().stream().filter(r -> r.isEnabled()).count();
-            activeBlockedIps = blockedIpRepository.findActive(now).size();
+            activePolicies = policyRepository.countByEnabledTrue();
+            activeRoutes = routeRepository.countByEnabledTrue();
+            activeBlockedIps = blockedIpRepository.countActive(now);
             recent = eventRepository
                     .findAll(PageRequest.of(0, 8, Sort.by(Sort.Direction.DESC, "createdAt")))
                     .getContent();
         } else {
             var tids = user.tenantIds();
-            totalRequests = tids.isEmpty() ? 0 : eventRepository.countByTenantIdInAndCreatedAtAfter(tids, since);
-            allowed = tids.isEmpty() ? 0 : eventRepository.countByTenantIdInAndDecisionAndCreatedAtAfter(tids, "ALLOW", since);
-            denied = tids.isEmpty() ? 0 : eventRepository.countByTenantIdInAndDecisionAndCreatedAtAfter(tids, "DENY", since);
-            rateLimited = tids.isEmpty() ? 0 : eventRepository.countByTenantIdInAndDecisionAndCreatedAtAfter(tids, "RATE_LIMITED", since);
-            blocked = tids.isEmpty() ? 0 : eventRepository.countByTenantIdInAndDecisionAndCreatedAtAfter(tids, "BLOCKED", since);
-            activeClients = tids.isEmpty() ? 0 : clientRepository.countByStatusAndTenantIdIn("ACTIVE", tids);
-            activeTenants = tids.size();
-            openThreats = tids.isEmpty() ? 0 : threatRepository.countByStatusAndTenantIdIn("OPEN", tids);
-            activePolicies = tids.isEmpty() ? 0 : policyRepository.findByTenantIds(tids).stream().filter(p -> p.isEnabled()).count();
-            activeRoutes = tids.isEmpty() ? 0 : routeRepository.findByTenantIds(tids).stream().filter(r -> r.isEnabled()).count();
-            activeBlockedIps = blockedIpRepository.findActive(now).stream()
-                    .filter(b -> b.getTenantId() == null || tids.contains(b.getTenantId())).count();
-            recent = tids.isEmpty() ? List.of() : eventRepository
-                    .findAll((root, query, cb) -> root.get("tenantId").in(tids),
-                            PageRequest.of(0, 8, Sort.by(Sort.Direction.DESC, "createdAt")))
-                    .getContent();
+            if (!tids.isEmpty()) {
+                List<Object[]> decisionRows = eventRepository.countByDecisionAndTenantIdsSince(tids, since);
+                for (Object[] row : decisionRows) {
+                    long cnt = toLong(row[1]);
+                    totalRequests += cnt;
+                    switch (String.valueOf(row[0])) {
+                        case "ALLOW" -> allowed += cnt;
+                        case "DENY" -> denied += cnt;
+                        case "RATE_LIMITED" -> rateLimited += cnt;
+                        case "BLOCKED" -> blocked += cnt;
+                        default -> { /* counted in totalRequests only */ }
+                    }
+                }
+                activeClients = clientRepository.countByStatusAndTenantIdIn("ACTIVE", tids);
+                activeTenants = tids.size();
+                openThreats = threatRepository.countByStatusAndTenantIdIn("OPEN", tids);
+                activePolicies = policyRepository.countByTenantIdInAndEnabledTrue(tids);
+                activeRoutes = routeRepository.countByTenantIdInAndEnabledTrue(tids);
+                // Strictly tenant-scoped: never include global (tenantId IS NULL) blocked IPs
+                activeBlockedIps = blockedIpRepository.countActiveByTenantIds(tids, now);
+                recent = eventRepository
+                        .findAll((root, query, cb) -> root.get("tenantId").in(tids),
+                                PageRequest.of(0, 8, Sort.by(Sort.Direction.DESC, "createdAt")))
+                        .getContent();
+            } else {
+                activeClients = 0L;
+                activeTenants = 0L;
+                openThreats = 0L;
+                activePolicies = 0L;
+                activeRoutes = 0L;
+                activeBlockedIps = 0L;
+                recent = List.of();
+            }
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -141,31 +167,35 @@ public class DashboardController {
         Instant now = Instant.now().truncatedTo(ChronoUnit.HOURS);
         Instant since = now.minus(clamped - 1, ChronoUnit.HOURS);
 
-        List<SecurityEventEntity> events = user.isPlatformAdmin()
-                ? eventRepository.findByCreatedAtAfterOrderByCreatedAtAsc(since)
-                : (user.tenantIds().isEmpty() ? List.of()
-                : eventRepository.findByTenantIdInAndCreatedAtAfterOrderByCreatedAtAsc(user.tenantIds(), since));
-
         Map<Instant, long[]> buckets = new LinkedHashMap<>();
         for (int i = clamped - 1; i >= 0; i--) {
             buckets.put(now.minus(i, ChronoUnit.HOURS), new long[4]); // allow, deny, rateLimit, blocked
         }
 
-        Map<String, Long> methodCounts = new LinkedHashMap<>();
-        for (SecurityEventEntity e : events) {
-            Instant bucket = e.getCreatedAt().truncatedTo(ChronoUnit.HOURS);
+        List<Object[]> hourlyRows;
+        List<Object[]> methodRows;
+        if (user.isPlatformAdmin()) {
+            hourlyRows = eventRepository.countHourlyTrafficSince(since);
+            methodRows = eventRepository.countByHttpMethodSince(since);
+        } else {
+            var tids = user.tenantIds();
+            hourlyRows = tids.isEmpty() ? List.of() : eventRepository.countHourlyTrafficAndTenantIdsSince(tids, since);
+            methodRows = tids.isEmpty() ? List.of() : eventRepository.countByHttpMethodAndTenantIdsSince(tids, since);
+        }
+
+        for (Object[] row : hourlyRows) {
+            Instant bucket = toUtcHourInstant(row[0]);
+            if (bucket == null) continue;
             long[] counts = buckets.get(bucket);
             if (counts != null) {
-                switch (e.getDecision()) {
-                    case "ALLOW" -> counts[0]++;
-                    case "DENY" -> counts[1]++;
-                    case "RATE_LIMITED" -> counts[2]++;
-                    case "BLOCKED" -> counts[3]++;
-                    default -> counts[1]++;
+                long cnt = toLong(row[2]);
+                switch (String.valueOf(row[1])) {
+                    case "ALLOW" -> counts[0] += cnt;
+                    case "DENY" -> counts[1] += cnt;
+                    case "RATE_LIMITED" -> counts[2] += cnt;
+                    case "BLOCKED" -> counts[3] += cnt;
+                    default -> counts[1] += cnt;
                 }
-            }
-            if (e.getHttpMethod() != null) {
-                methodCounts.merge(e.getHttpMethod(), 1L, Long::sum);
             }
         }
 
@@ -182,8 +212,11 @@ public class DashboardController {
             series.add(point);
         });
 
-        List<Map<String, Object>> methods = methodCounts.entrySet().stream()
-                .map(e -> Map.<String, Object>of("method", e.getKey(), "count", e.getValue()))
+        List<Map<String, Object>> methods = methodRows.stream()
+                .map(row -> Map.<String, Object>of(
+                        "method", String.valueOf(row[0]),
+                        "count", toLong(row[1])
+                ))
                 .toList();
 
         return Map.of("series", series, "methods", methods);
@@ -194,18 +227,19 @@ public class DashboardController {
     public List<Map<String, Object>> accessDecisions(@RequestParam(defaultValue = "24") int hours) {
         var user = security.currentUser();
         Instant since = Instant.now().minus(Math.max(1, Math.min(hours, 720)), ChronoUnit.HOURS);
-        List<SecurityEventEntity> events = user.isPlatformAdmin()
-                ? eventRepository.findByCreatedAtAfterOrderByCreatedAtAsc(since)
+
+        List<Object[]> rows = user.isPlatformAdmin()
+                ? eventRepository.countByDecisionSince(since)
                 : (user.tenantIds().isEmpty() ? List.of()
-                : eventRepository.findByTenantIdInAndCreatedAtAfterOrderByCreatedAtAsc(user.tenantIds(), since));
+                : eventRepository.countByDecisionAndTenantIdsSince(user.tenantIds(), since));
 
         Map<String, Long> byDecision = new LinkedHashMap<>();
         byDecision.put("ALLOW", 0L);
         byDecision.put("DENY", 0L);
         byDecision.put("RATE_LIMITED", 0L);
         byDecision.put("BLOCKED", 0L);
-        for (SecurityEventEntity e : events) {
-            byDecision.merge(e.getDecision(), 1L, Long::sum);
+        for (Object[] row : rows) {
+            byDecision.merge(String.valueOf(row[0]), toLong(row[1]), Long::sum);
         }
         return byDecision.entrySet().stream()
                 .map(e -> Map.<String, Object>of("decision", e.getKey(), "count", e.getValue()))
@@ -217,29 +251,35 @@ public class DashboardController {
     public Map<String, Object> threatSummary(@RequestParam(defaultValue = "168") int hours) {
         var user = security.currentUser();
         Instant since = Instant.now().minus(Math.max(1, Math.min(hours, 720)), ChronoUnit.HOURS);
-        List<SecurityEventEntity> events = user.isPlatformAdmin()
-                ? eventRepository.findByCreatedAtAfterOrderByCreatedAtAsc(since)
+        Instant now = Instant.now();
+
+        List<Object[]> typeRows = user.isPlatformAdmin()
+                ? eventRepository.countByEventTypeSince(since)
                 : (user.tenantIds().isEmpty() ? List.of()
-                : eventRepository.findByTenantIdInAndCreatedAtAfterOrderByCreatedAtAsc(user.tenantIds(), since));
+                : eventRepository.countByEventTypeAndTenantIdsSince(user.tenantIds(), since));
 
-        Map<String, Long> eventTypes = new LinkedHashMap<>();
-        for (SecurityEventEntity e : events) {
-            eventTypes.merge(e.getEventType(), 1L, Long::sum);
-        }
-
-        List<Map<String, Object>> distribution = eventTypes.entrySet().stream()
-                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+        List<Map<String, Object>> distribution = typeRows.stream()
                 .limit(8)
-                .map(e -> Map.<String, Object>of("eventType", e.getKey(), "count", e.getValue()))
+                .map(row -> Map.<String, Object>of(
+                        "eventType", String.valueOf(row[0]),
+                        "count", toLong(row[1])
+                ))
                 .toList();
 
-        long activeBlocks = blockedIpRepository.findActive(Instant.now()).stream()
-                .filter(b -> user.isPlatformAdmin() || b.getTenantId() == null || user.tenantIds().contains(b.getTenantId()))
-                .count();
+        long openAlerts;
+        long activeBlocks;
+        if (user.isPlatformAdmin()) {
+            openAlerts = threatRepository.countByStatus("OPEN");
+            activeBlocks = blockedIpRepository.countActive(now);
+        } else {
+            var tids = user.tenantIds();
+            openAlerts = tids.isEmpty() ? 0L : threatRepository.countByStatusAndTenantIdIn("OPEN", tids);
+            // Strictly tenant-scoped: never include global (tenantId IS NULL) blocked IPs
+            activeBlocks = tids.isEmpty() ? 0L : blockedIpRepository.countActiveByTenantIds(tids, now);
+        }
         return Map.of(
                 "distribution", distribution,
-                "openAlerts", user.isPlatformAdmin() ? threatRepository.countByStatus("OPEN")
-                        : (user.tenantIds().isEmpty() ? 0 : threatRepository.countByStatusAndTenantIdIn("OPEN", user.tenantIds())),
+                "openAlerts", openAlerts,
                 "activeBlocks", activeBlocks
         );
     }
@@ -249,37 +289,50 @@ public class DashboardController {
     public List<Map<String, Object>> topClients(@RequestParam(defaultValue = "24") int hours) {
         var user = security.currentUser();
         Instant since = Instant.now().minus(Math.max(1, Math.min(hours, 720)), ChronoUnit.HOURS);
-        List<SecurityEventEntity> events = user.isPlatformAdmin()
-                ? eventRepository.findByCreatedAtAfterOrderByCreatedAtAsc(since)
+        PageRequest topSix = PageRequest.of(0, 6);
+
+        List<Object[]> rows = user.isPlatformAdmin()
+                ? eventRepository.countTopClientsSince(since, topSix)
                 : (user.tenantIds().isEmpty() ? List.of()
-                : eventRepository.findByTenantIdInAndCreatedAtAfterOrderByCreatedAtAsc(user.tenantIds(), since));
+                : eventRepository.countTopClientsAndTenantIdsSince(user.tenantIds(), since, topSix));
 
-        Map<UUID, Long> counts = new HashMap<>();
-        Map<UUID, Long> deniedCounts = new HashMap<>();
-        for (SecurityEventEntity e : events) {
-            if (e.getClientId() != null) {
-                counts.merge(e.getClientId(), 1L, Long::sum);
-                if (!"ALLOW".equals(e.getDecision())) {
-                    deniedCounts.merge(e.getClientId(), 1L, Long::sum);
-                }
-            }
+        if (rows.isEmpty()) {
+            return List.of();
         }
-        Map<UUID, ApiClientEntity> clientsById = new HashMap<>();
-        clientRepository.findAllById(counts.keySet()).forEach(c -> clientsById.put(c.getId(), c));
 
-        return counts.entrySet().stream()
-                .sorted(Map.Entry.<UUID, Long>comparingByValue().reversed())
-                .limit(6)
-                .map(e -> {
-                    ApiClientEntity c = clientsById.get(e.getKey());
+        List<UUID> clientIds = rows.stream()
+                .map(r -> (UUID) r[0])
+                .toList();
+        Map<UUID, ApiClientEntity> clientsById = new HashMap<>();
+        clientRepository.findAllById(clientIds).forEach(c -> clientsById.put(c.getId(), c));
+
+        return rows.stream()
+                .map(row -> {
+                    UUID clientId = (UUID) row[0];
+                    ApiClientEntity c = clientsById.get(clientId);
                     Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("clientId", e.getKey());
-                    m.put("clientName", c != null ? c.getClientName() : e.getKey().toString());
+                    m.put("clientId", clientId);
+                    m.put("clientName", c != null ? c.getClientName() : clientId.toString());
                     m.put("clientIdentifier", c != null ? c.getClientIdentifier() : "unknown");
-                    m.put("requests", e.getValue());
-                    m.put("rejected", deniedCounts.getOrDefault(e.getKey(), 0L));
+                    m.put("requests", toLong(row[1]));
+                    m.put("rejected", toLong(row[2]));
                     return m;
                 })
                 .toList();
+    }
+
+    private static long toLong(Object val) {
+        if (val == null) return 0L;
+        if (val instanceof Number n) return n.longValue();
+        return Long.parseLong(String.valueOf(val));
+    }
+
+    private static Instant toUtcHourInstant(Object val) {
+        if (val == null) return null;
+        if (val instanceof Instant i) return i.truncatedTo(ChronoUnit.HOURS);
+        if (val instanceof Timestamp ts) return ts.toInstant().truncatedTo(ChronoUnit.HOURS);
+        if (val instanceof OffsetDateTime odt) return odt.toInstant().truncatedTo(ChronoUnit.HOURS);
+        if (val instanceof LocalDateTime ldt) return ldt.truncatedTo(ChronoUnit.HOURS).toInstant(ZoneOffset.UTC);
+        return null;
     }
 }

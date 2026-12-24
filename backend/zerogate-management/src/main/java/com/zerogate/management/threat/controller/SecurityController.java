@@ -125,7 +125,7 @@ public class SecurityController {
         var user = security.currentUser();
         return user.isPlatformAdmin()
                 ? threatRepository.findAllByOrderByCreatedAtDesc()
-                : threatRepository.findByTenantIdInOrderByCreatedAtDesc(user.tenantIds());
+                : (user.tenantIds().isEmpty() ? List.of() : threatRepository.findByTenantIdInOrderByCreatedAtDesc(user.tenantIds()));
     }
 
     @PatchMapping("/threats/{id}")
@@ -152,10 +152,8 @@ public class SecurityController {
     @GetMapping("/blocked-ips")
     @Transactional(readOnly = true)
     public List<BlockedIpEntity> listBlockedIps() {
-        var user = security.currentUser();
-        return blockedIpRepository.findAllByOrderByCreatedAtDesc().stream()
-                .filter(b -> user.isPlatformAdmin() || b.getTenantId() == null || user.hasTenantAccess(b.getTenantId()))
-                .toList();
+        security.requirePlatformAdmin();
+        return blockedIpRepository.findAllByOrderByCreatedAtDesc();
     }
 
     @PostMapping("/blocked-ips")

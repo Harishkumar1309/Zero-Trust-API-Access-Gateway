@@ -39,6 +39,38 @@ class ZeroGateIntegrationTest {
     @Autowired
     PolicyRepository policyRepository;
 
+    @Autowired
+    com.zerogate.management.audit.service.AuditService auditService;
+
+    @Autowired
+    com.zerogate.management.audit.repository.SecurityEventRepository securityEventRepository;
+
+    @Autowired
+    com.zerogate.management.threat.repository.ThreatAlertRepository threatAlertRepository;
+
+    @Test
+    void auditStreamIngestionIsIdempotentAcrossDuplicateRecordIdsAndThreatAlerts() {
+        var msg = new com.zerogate.common.audit.AuditEventMessage(
+                null, null, "corr-idem-1", "THREAT_REPEATED_AUTH_FAILURE",
+                "/gateway/users/api/v1/users", "GET", "BLOCKED",
+                "Repeated failures", "203.0.113.55",
+                Map.of("severity", "HIGH", "responseAction", "ALERT"),
+                java.time.Instant.now()
+        );
+
+        long eventsBefore = securityEventRepository.count();
+        long alertsBefore = threatAlertRepository.count();
+
+        boolean first = auditService.recordFromGateway(msg, "1735027200000-0");
+        boolean duplicate = auditService.recordFromGateway(msg, "1735027200000-0");
+
+        assertThat(first).isTrue();
+        assertThat(duplicate).isFalse();
+        assertThat(auditService.isStreamRecordPersisted("1735027200000-0")).isTrue();
+        assertThat(securityEventRepository.count()).isEqualTo(eventsBefore + 1);
+        assertThat(threatAlertRepository.count()).isEqualTo(alertsBefore + 1);
+    }
+
     @Test
     void flywayMigratesAndPersistsTenantScopedJsonbPolicies() {
         TenantEntity tA = new TenantEntity();

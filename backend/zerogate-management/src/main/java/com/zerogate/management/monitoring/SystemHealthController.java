@@ -80,7 +80,7 @@ public class SystemHealthController {
 
     @PostMapping("/sync-snapshot")
     public Map<String, Object> forceSync() {
-        security.requireAnyRole(ZeroGateConstants.ROLE_PLATFORM_ADMIN, ZeroGateConstants.ROLE_TENANT_ADMIN);
+        security.requirePlatformAdmin();
         snapshotPublisher.publishSnapshot();
         return Map.of("synced", true, "timestamp", Instant.now().toString());
     }

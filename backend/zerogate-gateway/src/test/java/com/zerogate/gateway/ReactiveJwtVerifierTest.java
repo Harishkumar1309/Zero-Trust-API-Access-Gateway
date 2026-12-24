@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,9 +38,10 @@ class ReactiveJwtVerifierTest {
         verifier.updateKey(pem, "https://auth.zerogate.local", "zerogate-api");
 
         UUID userId = UUID.randomUUID();
-        UUID tenantId = UUID.randomUUID();
+        UUID tenantA = UUID.randomUUID();
+        UUID tenantB = UUID.randomUUID();
 
-        // Valid token
+        // Valid token with tenant_roles for A and extra unbacked raw tenant_ids entry for B
         SignedJWT valid = new SignedJWT(
                 new JWSHeader.Builder(JWSAlgorithm.RS256).build(),
                 new JWTClaimsSet.Builder()
@@ -48,14 +50,37 @@ class ReactiveJwtVerifierTest {
                         .audience("zerogate-api")
                         .expirationTime(Date.from(Instant.now().plusSeconds(300)))
                         .claim("email", "ops@acme.io")
-                        .claim("roles", List.of("TENANT_ADMIN"))
-                        .claim("tenant_ids", List.of(tenantId.toString()))
+                        .claim("roles", List.of("TENANT_ADMIN", "VIEWER"))
+                        .claim("tenant_ids", List.of(tenantA.toString(), tenantB.toString()))
+                        .claim("tenant_roles", List.of(
+                                Map.of("tenantId", tenantA.toString(), "tenantSlug", "acme", "role", "TENANT_ADMIN")
+                        ))
                         .build()
         );
         valid.sign(new RSASSASigner(kp.getPrivate()));
         var principal = verifier.verify(valid.serialize());
         assertThat(principal.userId()).isEqualTo(userId);
-        assertThat(principal.tenantIds()).containsExactly(tenantId);
+        assertThat(principal.platformAdmin()).isFalse();
+        assertThat(principal.tenantIds()).containsExactly(tenantA);
+        assertThat(principal.rolesForTenant(tenantA)).containsExactly("TENANT_ADMIN");
+        assertThat(principal.rolesForTenant(tenantB)).isEmpty();
+
+        // Missing tenant_roles fails closed even when raw tenant_ids and flattened roles exist
+        SignedJWT missingTenantRoles = new SignedJWT(
+                new JWSHeader.Builder(JWSAlgorithm.RS256).build(),
+                new JWTClaimsSet.Builder()
+                        .subject(userId.toString())
+                        .issuer("https://auth.zerogate.local")
+                        .audience("zerogate-api")
+                        .expirationTime(Date.from(Instant.now().plusSeconds(300)))
+                        .claim("roles", List.of("TENANT_ADMIN"))
+                        .claim("tenant_ids", List.of(tenantA.toString()))
+                        .build()
+        );
+        missingTenantRoles.sign(new RSASSASigner(kp.getPrivate()));
+        var emptyPrincipal = verifier.verify(missingTenantRoles.serialize());
+        assertThat(emptyPrincipal.tenantIds()).isEmpty();
+        assertThat(emptyPrincipal.rolesForTenant(tenantA)).isEmpty();
 
         // Expired token
         SignedJWT expired = new SignedJWT(

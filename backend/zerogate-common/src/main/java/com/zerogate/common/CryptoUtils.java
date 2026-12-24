@@ -74,7 +74,11 @@ public final class CryptoUtils {
                     || normalized.contains("secret")
                     || normalized.contains("token")
                     || normalized.contains("apikey")
-                    || normalized.contains("api_key")) {
+                    || normalized.contains("api_key")
+                    || normalized.contains("credential")
+                    || normalized.contains("bearer")
+                    || normalized.contains("private_key")
+                    || normalized.contains("cookie")) {
                 sanitized.put(key, "[REDACTED]");
             } else {
                 sanitized.put(key, entry.getValue());

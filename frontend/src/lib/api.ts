@@ -18,10 +18,18 @@ export const tokenStore = {
   },
 };
 
+export const API_TIMEOUT_MS = 15_000;
+
 export const api = axios.create({
   baseURL: API_BASE,
+  timeout: API_TIMEOUT_MS,
   headers: { 'Content-Type': 'application/json' },
 });
+
+export function isCanceledError(err: unknown): boolean {
+  if (axios.isCancel(err)) return true;
+  return axios.isAxiosError(err) && err.code === 'ERR_CANCELED';
+}
 
 api.interceptors.request.use((config) => {
   const token = tokenStore.getAccess();
@@ -73,7 +81,36 @@ api.interceptors.response.use(
 );
 
 export function getErrorMessage(err: unknown, fallback = 'Request failed'): string {
+  if (isCanceledError(err)) {
+    return 'Request canceled';
+  }
   if (axios.isAxiosError(err)) {
+    const status = err.response?.status;
+    if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT' || /timeout/i.test(err.message || '')) {
+      return 'Request timed out. Please check your connection and try again.';
+    }
+    if (err.code === 'ERR_NETWORK' || !err.response) {
+      return 'Network error. Unable to reach ZeroGate. Please try again.';
+    }
+    if (status === 401) {
+      return 'Your session has expired. Please sign in again.';
+    }
+    if (status === 403) {
+      const data = err.response?.data as { message?: string } | undefined;
+      return data?.message || 'You do not have permission to perform this action.';
+    }
+    if (status === 429) {
+      const retryAfter = err.response?.headers?.['retry-after'];
+      return retryAfter
+        ? `Too many requests. Please wait ${retryAfter}s before retrying.`
+        : 'Too many requests. Please try again shortly.';
+    }
+    if (status === 503) {
+      return 'Service is temporarily unavailable. Please try again shortly.';
+    }
+    if (status && status >= 500) {
+      return 'A server error occurred. Please try again later.';
+    }
     const data = err.response?.data as { message?: string; fieldErrors?: Record<string, string> } | undefined;
     if (data?.fieldErrors && Object.keys(data.fieldErrors).length > 0) {
       return Object.entries(data.fieldErrors)
@@ -81,7 +118,7 @@ export function getErrorMessage(err: unknown, fallback = 'Request failed'): stri
         .join(', ');
     }
     if (data?.message) return data.message;
-    return err.message || fallback;
+    return fallback;
   }
   if (err instanceof Error) return err.message;
   return fallback;

@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
-import { AlertBanner, Badge, Button, decisionVariant, EmptyState, MethodPill } from '../components/ui';
+import { AlertBanner, Badge, Button, decisionVariant, EmptyState, MethodPill, Modal } from '../components/ui';
 import { LoginPage } from '../pages/LoginPage';
+import { NotFoundPage } from '../pages/NotFoundPage';
 import { AuthProvider } from '../context/AuthContext';
 import { getErrorMessage } from '../lib/api';
 
@@ -84,5 +85,29 @@ describe('ZeroGate UI Components', () => {
   it('normalizes generic errors cleanly', () => {
     expect(getErrorMessage(new Error('Network down'))).toBe('Network down');
     expect(getErrorMessage(null, 'Fallback error')).toBe('Fallback error');
+  });
+
+  it('renders accessible dialog modal and closes on Escape key', () => {
+    const onClose = vi.fn();
+    render(
+      <Modal open onClose={onClose} title="Create Policy">
+        <p>Modal content</p>
+      </Modal>
+    );
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog).toHaveAccessibleName('Create Policy');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders dedicated 404 page with navigation back to overview', () => {
+    render(
+      <BrowserRouter>
+        <NotFoundPage />
+      </BrowserRouter>
+    );
+    expect(screen.getByText(/404 Not Found/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Back to Overview/i })).toHaveAttribute('href', '/');
   });
 });

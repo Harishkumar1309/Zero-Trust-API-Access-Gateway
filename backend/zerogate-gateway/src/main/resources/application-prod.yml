@@ -1,0 +1,17 @@
+zerogate:
+  security:
+    allow-loopback-upstreams: false
+    rate-limit-fail-closed: true
+    metrics-scrape-token: ${METRICS_SCRAPE_TOKEN}
+
+logging:
+  level:
+    root: INFO
+    com.zerogate: INFO
+  structured:
+    format:
+      console: ecs
+    ecs:
+      service:
+        name: ${spring.application.name}
+        environment: ${SPRING_PROFILES_ACTIVE:prod}
