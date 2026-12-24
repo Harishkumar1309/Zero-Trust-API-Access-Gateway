@@ -5,7 +5,7 @@ RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-FROM nginx:1.30-alpine AS runtime
+FROM nginx:1.31-alpine AS runtime
 RUN addgroup -S app && adduser -S app -G app && apk upgrade --no-cache && \
     mkdir -p /var/cache/nginx /tmp && \
     chown -R app:app /var/cache/nginx /etc/nginx/conf.d /usr/share/nginx/html /tmp
