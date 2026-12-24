@@ -64,7 +64,7 @@ public class ReactiveAuditPublisher {
                                 .withStreamKey(ZeroGateConstants.REDIS_AUDIT_STREAM)
                 ))
                 .onErrorResume(ex -> {
-                    log.debug("Failed to enqueue audit event {}: {}", eventType, ex.getMessage());
+                    log.warn("Failed to enqueue audit event {}: {}", eventType, ex.getClass().getSimpleName());
                     return Mono.empty();
                 });
     }

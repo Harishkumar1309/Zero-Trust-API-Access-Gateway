@@ -10,6 +10,7 @@ public final class ZeroGateConstants {
     public static final String REDIS_SNAPSHOT_KEY = "zerogate:gateway:snapshot";
     public static final String REDIS_UPDATES_CHANNEL = "zerogate:gateway:updates";
     public static final String REDIS_AUDIT_STREAM = "zerogate:audit:stream";
+    public static final String REDIS_AUDIT_DLQ_STREAM = "zerogate:audit:dlq";
     public static final String REDIS_AUDIT_GROUP = "zerogate-management-consumers";
     public static final String REDIS_RL_PREFIX = "zerogate:rl:";
     public static final String REDIS_THREAT_PREFIX = "zerogate:threat:";

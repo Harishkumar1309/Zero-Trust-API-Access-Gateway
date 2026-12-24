@@ -42,6 +42,9 @@ public class SecurityEventEntity {
     @Column(name = "source_ip", length = 64)
     private String sourceIp;
 
+    @Column(name = "stream_record_id", length = 64)
+    private String streamRecordId;
+
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(nullable = false, columnDefinition = "jsonb")
     private Map<String, Object> metadata = Map.of();
@@ -78,6 +81,8 @@ public class SecurityEventEntity {
     public void setReason(String reason) { this.reason = reason; }
     public String getSourceIp() { return sourceIp; }
     public void setSourceIp(String sourceIp) { this.sourceIp = sourceIp; }
+    public String getStreamRecordId() { return streamRecordId; }
+    public void setStreamRecordId(String streamRecordId) { this.streamRecordId = streamRecordId; }
     public Map<String, Object> getMetadata() { return metadata; }
     public void setMetadata(Map<String, Object> metadata) { this.metadata = metadata; }
     public Instant getCreatedAt() { return createdAt; }

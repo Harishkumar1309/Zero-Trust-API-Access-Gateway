@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Ban, ShieldAlert, Trash2 } from 'lucide-react';
 import { api, getErrorMessage } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import type { BlockedIp, ThreatAlert } from '../types';
 import {
   AlertBanner,
@@ -17,6 +18,10 @@ import {
 } from '../components/ui';
 
 export const ThreatsPage: React.FC = () => {
+  const { user, loading: authLoading } = useAuth();
+  const isPlatformAdmin = Array.isArray(user?.roles) && user.roles.includes('PLATFORM_ADMIN');
+  const userId = user?.id ?? null;
+
   const [threats, setThreats] = useState<ThreatAlert[]>([]);
   const [blockedIps, setBlockedIps] = useState<BlockedIp[]>([]);
   const [loading, setLoading] = useState(true);
@@ -25,26 +30,63 @@ export const ThreatsPage: React.FC = () => {
 
   const [blockOpen, setBlockOpen] = useState(false);
   const [ipForm, setIpForm] = useState({ ipAddress: '', reason: '', durationMinutes: '60' });
+  const requestIdRef = useRef(0);
 
   const load = useCallback(async () => {
+    if (authLoading) return;
+    const requestId = ++requestIdRef.current;
+
+    if (!userId) {
+      setThreats([]);
+      setBlockedIps([]);
+      setLoading(false);
+      return;
+    }
+
     setError(null);
+    if (!isPlatformAdmin) {
+      setBlockedIps([]);
+    }
+
     try {
-      const [tRes, bRes] = await Promise.all([
-        api.get<ThreatAlert[]>('/security/threats'),
-        api.get<BlockedIp[]>('/security/blocked-ips'),
-      ]);
-      setThreats(tRes.data);
-      setBlockedIps(bRes.data);
+      if (isPlatformAdmin) {
+        const [tRes, bRes] = await Promise.all([
+          api.get<ThreatAlert[]>('/security/threats'),
+          api.get<BlockedIp[]>('/security/blocked-ips'),
+        ]);
+        if (requestId !== requestIdRef.current) return;
+        setThreats(tRes.data);
+        setBlockedIps(bRes.data);
+      } else {
+        const tRes = await api.get<ThreatAlert[]>('/security/threats');
+        if (requestId !== requestIdRef.current) return;
+        setThreats(tRes.data);
+        setBlockedIps([]);
+      }
     } catch (err) {
+      if (requestId !== requestIdRef.current) return;
       setError(getErrorMessage(err));
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [authLoading, userId, isPlatformAdmin]);
 
   useEffect(() => {
+    if (authLoading) {
+      setLoading(true);
+      return;
+    }
+    setThreats([]);
+    setBlockedIps([]);
+    setBlockOpen(false);
+    setLoading(true);
     void load();
-  }, [load]);
+    return () => {
+      requestIdRef.current += 1;
+    };
+  }, [authLoading, userId, isPlatformAdmin, load]);
 
   const updateStatus = async (id: string, status: string) => {
     try {
@@ -57,6 +99,7 @@ export const ThreatsPage: React.FC = () => {
 
   const blockIp = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isPlatformAdmin) return;
     try {
       await api.post('/security/blocked-ips', {
         ipAddress: ipForm.ipAddress.trim(),
@@ -73,6 +116,7 @@ export const ThreatsPage: React.FC = () => {
   };
 
   const unblockIp = async (id: string) => {
+    if (!isPlatformAdmin) return;
     try {
       await api.delete(`/security/blocked-ips/${id}`);
       setNotice('IP address unblocked.');
@@ -88,9 +132,11 @@ export const ThreatsPage: React.FC = () => {
         title="Threat Detection & IP Blocking"
         description="Automated detections for repeated auth failures, invalid API keys, policy probing, and abnormal traffic spikes."
         actions={
-          <Button variant="danger" onClick={() => setBlockOpen(true)}>
-            <Ban className="w-4 h-4" /> Block IP Address
-          </Button>
+          isPlatformAdmin ? (
+            <Button variant="danger" onClick={() => setBlockOpen(true)}>
+              <Ban className="w-4 h-4" /> Block IP Address
+            </Button>
+          ) : undefined
         }
       />
 
@@ -145,61 +191,65 @@ export const ThreatsPage: React.FC = () => {
             </div>
           </Card>
 
-          <Card className="overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#E4E7EC]">
-              <h2 className="text-sm font-semibold text-slate-900">Blocked IP Addresses ({blockedIps.length})</h2>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 border-b border-[#E4E7EC]">
-                  <tr className="text-left text-[11px] uppercase tracking-wide text-slate-500">
-                    <th className="py-2.5 px-4 font-medium">IP Address</th>
-                    <th className="py-2.5 px-4 font-medium">Reason</th>
-                    <th className="py-2.5 px-4 font-medium">Expires</th>
-                    <th className="py-2.5 px-4 font-medium">Created</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {blockedIps.length === 0 ? (
-                    <tr><td colSpan={5} className="py-8 text-center text-slate-500">No IP addresses are currently blocked.</td></tr>
-                  ) : blockedIps.map((b) => (
-                    <tr key={b.id}>
-                      <td className="py-2.5 px-4 font-mono font-semibold text-rose-700">{b.ipAddress}</td>
-                      <td className="py-2.5 px-4 text-slate-700">{b.reason}</td>
-                      <td className="py-2.5 px-4 text-slate-500">{b.expiresAt ? new Date(b.expiresAt).toLocaleString() : 'Permanent'}</td>
-                      <td className="py-2.5 px-4 text-slate-500">{formatRelativeTime(b.createdAt)}</td>
-                      <td className="py-2.5 px-4 text-right">
-                        <Button variant="secondary" size="sm" onClick={() => void unblockIp(b.id)}>
-                          <Trash2 className="w-3.5 h-3.5" /> Unblock
-                        </Button>
-                      </td>
+          {isPlatformAdmin && (
+            <Card className="overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#E4E7EC]">
+                <h2 className="text-sm font-semibold text-slate-900">Blocked IP Addresses ({blockedIps.length})</h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 border-b border-[#E4E7EC]">
+                    <tr className="text-left text-[11px] uppercase tracking-wide text-slate-500">
+                      <th className="py-2.5 px-4 font-medium">IP Address</th>
+                      <th className="py-2.5 px-4 font-medium">Reason</th>
+                      <th className="py-2.5 px-4 font-medium">Expires</th>
+                      <th className="py-2.5 px-4 font-medium">Created</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Action</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {blockedIps.length === 0 ? (
+                      <tr><td colSpan={5} className="py-8 text-center text-slate-500">No IP addresses are currently blocked.</td></tr>
+                    ) : blockedIps.map((b) => (
+                      <tr key={b.id}>
+                        <td className="py-2.5 px-4 font-mono font-semibold text-rose-700">{b.ipAddress}</td>
+                        <td className="py-2.5 px-4 text-slate-700">{b.reason}</td>
+                        <td className="py-2.5 px-4 text-slate-500">{b.expiresAt ? new Date(b.expiresAt).toLocaleString() : 'Permanent'}</td>
+                        <td className="py-2.5 px-4 text-slate-500">{formatRelativeTime(b.createdAt)}</td>
+                        <td className="py-2.5 px-4 text-right">
+                          <Button variant="secondary" size="sm" onClick={() => void unblockIp(b.id)}>
+                            <Trash2 className="w-3.5 h-3.5" /> Unblock
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
         </div>
       )}
 
-      <Modal open={blockOpen} onClose={() => setBlockOpen(false)} title="Block Source IP Address">
-        <form onSubmit={blockIp} className="space-y-4">
-          <Field label="IP Address">
-            <input required value={ipForm.ipAddress} onChange={(e) => setIpForm({ ...ipForm, ipAddress: e.target.value })} className={`${inputCls} font-mono`} placeholder="203.0.113.99" />
-          </Field>
-          <Field label="Reason">
-            <input required value={ipForm.reason} onChange={(e) => setIpForm({ ...ipForm, reason: e.target.value })} className={inputCls} placeholder="Repeated credential stuffing attempts" />
-          </Field>
-          <Field label="Duration (minutes, blank = permanent)">
-            <input type="number" min={1} value={ipForm.durationMinutes} onChange={(e) => setIpForm({ ...ipForm, durationMinutes: e.target.value })} className={inputCls} />
-          </Field>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" type="button" onClick={() => setBlockOpen(false)}>Cancel</Button>
-            <Button variant="danger" type="submit">Block IP</Button>
-          </div>
-        </form>
-      </Modal>
+      {isPlatformAdmin && (
+        <Modal open={blockOpen} onClose={() => setBlockOpen(false)} title="Block Source IP Address">
+          <form onSubmit={blockIp} className="space-y-4">
+            <Field label="IP Address">
+              <input required value={ipForm.ipAddress} onChange={(e) => setIpForm({ ...ipForm, ipAddress: e.target.value })} className={`${inputCls} font-mono`} placeholder="203.0.113.99" />
+            </Field>
+            <Field label="Reason">
+              <input required value={ipForm.reason} onChange={(e) => setIpForm({ ...ipForm, reason: e.target.value })} className={inputCls} placeholder="Repeated credential stuffing attempts" />
+            </Field>
+            <Field label="Duration (minutes, blank = permanent)">
+              <input type="number" min={1} value={ipForm.durationMinutes} onChange={(e) => setIpForm({ ...ipForm, durationMinutes: e.target.value })} className={inputCls} />
+            </Field>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" type="button" onClick={() => setBlockOpen(false)}>Cancel</Button>
+              <Button variant="danger" type="submit">Block IP</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </div>
   );
 };

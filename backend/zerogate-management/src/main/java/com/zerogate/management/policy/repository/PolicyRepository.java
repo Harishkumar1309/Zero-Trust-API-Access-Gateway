@@ -22,4 +22,8 @@ public interface PolicyRepository extends JpaRepository<PolicyEntity, UUID> {
     List<PolicyEntity> findByTenantIdAndEnabledTrueOrderByPriorityDesc(UUID tenantId);
 
     boolean existsByTenantIdAndName(UUID tenantId, String name);
+
+    long countByEnabledTrue();
+
+    long countByTenantIdInAndEnabledTrue(Collection<UUID> tenantIds);
 }

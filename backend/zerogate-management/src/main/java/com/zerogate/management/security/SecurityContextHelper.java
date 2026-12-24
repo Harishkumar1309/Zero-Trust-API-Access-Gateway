@@ -1,5 +1,6 @@
 package com.zerogate.management.security;
 
+import com.zerogate.common.TenantRoleClaimParser;
 import com.zerogate.common.ZeroGateConstants;
 import com.zerogate.management.common.ApiException;
 import org.springframework.security.core.Authentication;
@@ -35,8 +36,23 @@ public class SecurityContextHelper {
             return false;
         }
 
+        /**
+         * Returns tenant IDs backed by at least one valid role entry in {@code tenant_roles}.
+         */
+        public Set<UUID> authorizedTenantIds() {
+            return TenantRoleClaimParser.authorizedTenantIds(tenantRoles);
+        }
+
+        /**
+         * Checks tenant membership strictly from the authoritative {@code tenant_roles}
+         * claim (or {@code PLATFORM_ADMIN}). Unbacked {@code tenant_ids} entries never
+         * grant access.
+         */
         public boolean hasTenantAccess(UUID tenantId) {
-            return isPlatformAdmin() || (tenantId != null && (tenantIds.contains(tenantId) || tenantRoles.containsKey(tenantId)));
+            if (isPlatformAdmin()) {
+                return true;
+            }
+            return !TenantRoleClaimParser.rolesForTenant(tenantRoles, tenantId).isEmpty();
         }
 
         /**
@@ -48,15 +64,15 @@ public class SecurityContextHelper {
             if (isPlatformAdmin()) {
                 return true;
             }
-            if (tenantId == null || expected == null || expected.length == 0) {
+            if (expected == null || expected.length == 0) {
                 return false;
             }
-            Set<String> assigned = tenantRoles.get(tenantId);
-            if (assigned == null || assigned.isEmpty()) {
+            Set<String> assigned = TenantRoleClaimParser.rolesForTenant(tenantRoles, tenantId);
+            if (assigned.isEmpty()) {
                 return false;
             }
             for (String r : expected) {
-                if (assigned.contains(r)) {
+                if (r != null && !r.isBlank() && assigned.contains(r)) {
                     return true;
                 }
             }
@@ -81,50 +97,11 @@ public class SecurityContextHelper {
         List<String> roleList = jwt.getClaimAsStringList("roles");
         Set<String> roles = roleList == null ? Set.of() : Set.copyOf(roleList);
 
-        List<String> tidList = jwt.getClaimAsStringList("tenant_ids");
-        Set<UUID> tenantIds = new HashSet<>();
-        if (tidList != null) {
-            for (String t : tidList) {
-                if (t == null || t.isBlank()) continue;
-                try {
-                    tenantIds.add(UUID.fromString(t.trim()));
-                } catch (IllegalArgumentException ignored) {
-                    // Ignore malformed tenant_ids entry (fail closed)
-                }
-            }
-        }
-
-        Map<UUID, Set<String>> tenantRoles = parseTenantRoles(jwt.getClaim("tenant_roles"));
-        return new CurrentUser(userId, email, name, roles, Collections.unmodifiableSet(tenantIds), tenantRoles);
-    }
-
-    private static Map<UUID, Set<String>> parseTenantRoles(Object rawClaim) {
-        if (!(rawClaim instanceof Collection<?> entries) || entries.isEmpty()) {
-            return Map.of();
-        }
-        Map<UUID, Set<String>> parsed = new HashMap<>();
-        for (Object entry : entries) {
-            if (!(entry instanceof Map<?, ?> map)) {
-                continue;
-            }
-            Object rawTid = map.get("tenantId");
-            Object rawRole = map.get("role");
-            if (!(rawTid instanceof String tidStr) || tidStr.isBlank()
-                    || !(rawRole instanceof String roleStr) || roleStr.isBlank()) {
-                continue;
-            }
-            try {
-                UUID tid = UUID.fromString(tidStr.trim());
-                parsed.computeIfAbsent(tid, k -> new HashSet<>()).add(roleStr.trim());
-            } catch (IllegalArgumentException ignored) {
-                // Malformed tenant_roles entry fails closed
-            }
-        }
-        Map<UUID, Set<String>> immutable = new HashMap<>();
-        for (var e : parsed.entrySet()) {
-            immutable.put(e.getKey(), Collections.unmodifiableSet(e.getValue()));
-        }
-        return Collections.unmodifiableMap(immutable);
+        // Derive effective tenantIds exclusively from validated tenant_roles entries
+        // so unrelated or unbacked tenant_ids claims cannot grant tenant access.
+        Map<UUID, Set<String>> tenantRoles = TenantRoleClaimParser.parse(jwt.getClaim("tenant_roles"));
+        Set<UUID> effectiveTenantIds = TenantRoleClaimParser.authorizedTenantIds(tenantRoles);
+        return new CurrentUser(userId, email, name, roles, effectiveTenantIds, tenantRoles);
     }
 
     public void requireTenantAccess(UUID tenantId) {

@@ -48,7 +48,7 @@ import java.util.concurrent.atomic.AtomicLong;
 @Order(Ordered.HIGHEST_PRECEDENCE + 20)
 public class LoginRateLimitFilter extends OncePerRequestFilter {
 
-    private static final int MAX_FALLBACK_ENTRIES = 10_000;
+    private static final int DEFAULT_MAX_FALLBACK_ENTRIES = 10_000;
     private static final int MAX_CACHED_BODY_BYTES = 64 * 1024;
     private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
 
@@ -67,6 +67,7 @@ public class LoginRateLimitFilter extends OncePerRequestFilter {
     private final int maxAttempts;
     private final int maxAccountAttempts;
     private final Duration window;
+    private final int maxFallbackEntries;
     private final ClientIpResolver clientIpResolver;
     private final Map<String, WindowCounter> fallbackCounters = new ConcurrentHashMap<>();
 
@@ -74,7 +75,14 @@ public class LoginRateLimitFilter extends OncePerRequestFilter {
 
     public LoginRateLimitFilter(StringRedisTemplate redisTemplate, int maxAttempts, int windowSeconds) {
         this(redisTemplate, maxAttempts, Math.max(maxAttempts / 2, 1), windowSeconds,
-                "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16");
+                "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
+                DEFAULT_MAX_FALLBACK_ENTRIES);
+    }
+
+    public LoginRateLimitFilter(StringRedisTemplate redisTemplate, int maxAttempts, int windowSeconds, int maxFallbackEntries) {
+        this(redisTemplate, maxAttempts, Math.max(maxAttempts / 2, 1), windowSeconds,
+                "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
+                maxFallbackEntries);
     }
 
     @Autowired
@@ -85,10 +93,22 @@ public class LoginRateLimitFilter extends OncePerRequestFilter {
             @Value("${zerogate.auth.login-rate-limit-window-seconds:60}") int windowSeconds,
             @Value("${zerogate.security.trusted-proxy-cidrs:127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}") String trustedProxyCidrs
     ) {
+        this(redisTemplate, maxAttempts, maxAccountAttempts, windowSeconds, trustedProxyCidrs, DEFAULT_MAX_FALLBACK_ENTRIES);
+    }
+
+    LoginRateLimitFilter(
+            StringRedisTemplate redisTemplate,
+            int maxAttempts,
+            int maxAccountAttempts,
+            int windowSeconds,
+            String trustedProxyCidrs,
+            int maxFallbackEntries
+    ) {
         this.redisTemplate = redisTemplate;
         this.maxAttempts = maxAttempts;
         this.maxAccountAttempts = Math.max(maxAccountAttempts, 1);
         this.window = Duration.ofSeconds(Math.max(windowSeconds, 1));
+        this.maxFallbackEntries = Math.max(maxFallbackEntries, 1);
         this.clientIpResolver = new ClientIpResolver(trustedProxyCidrs);
         this.incrExpireScript = new DefaultRedisScript<>();
         this.incrExpireScript.setScriptText(ATOMIC_INCR_EXPIRE_LUA);
@@ -168,27 +188,46 @@ public class LoginRateLimitFilter extends OncePerRequestFilter {
             );
             return count != null && count <= limit;
         } catch (Exception ignored) {
-            long now = System.currentTimeMillis();
-            long windowMs = window.toMillis();
-            WindowCounter entry = fallbackCounters.compute(key, (k, existing) -> {
-                if (existing == null || now - existing.windowStartMs() >= windowMs) {
-                    return new WindowCounter(now, new AtomicLong(1));
-                }
-                existing.count().incrementAndGet();
-                return existing;
-            });
-            if (fallbackCounters.size() > MAX_FALLBACK_ENTRIES) {
-                fallbackCounters.entrySet().removeIf(e -> now - e.getValue().windowStartMs() >= windowMs);
-                if (fallbackCounters.size() > MAX_FALLBACK_ENTRIES) {
-                    var it = fallbackCounters.keySet().iterator();
-                    if (it.hasNext()) {
-                        it.next();
-                        it.remove();
-                    }
-                }
-            }
-            return entry.count().get() <= limit;
+            return allowKeyFallback(key, limit);
         }
+    }
+
+    private boolean allowKeyFallback(String key, int limit) {
+        long now = System.currentTimeMillis();
+        long windowMs = window.toMillis();
+
+        // Purge ONLY expired entries before evaluating capacity for unseen keys.
+        // Active unexpired counters are never evicted (preventing attacker counter resets).
+        if (!fallbackCounters.containsKey(key) && fallbackCounters.size() >= maxFallbackEntries) {
+            fallbackCounters.entrySet().removeIf(e -> now - e.getValue().windowStartMs() >= windowMs);
+        }
+
+        AtomicLong observedCount = new AtomicLong(-1);
+        WindowCounter result = fallbackCounters.compute(key, (k, existing) -> {
+            if (existing == null) {
+                if (fallbackCounters.size() >= maxFallbackEntries) {
+                    // Fail closed when map is full of active unexpired entries.
+                    return null;
+                }
+                observedCount.set(1);
+                return new WindowCounter(now, new AtomicLong(1));
+            }
+            if (now - existing.windowStartMs() >= windowMs) {
+                observedCount.set(1);
+                return new WindowCounter(now, new AtomicLong(1));
+            }
+            observedCount.set(existing.count().incrementAndGet());
+            return existing;
+        });
+
+        if (result == null) {
+            return false;
+        }
+        return observedCount.get() <= limit;
+    }
+
+    int fallbackSize() {
+        return fallbackCounters.size();
     }
 
     private static class CachedBodyRequestWrapper extends HttpServletRequestWrapper {

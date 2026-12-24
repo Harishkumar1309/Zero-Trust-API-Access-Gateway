@@ -20,4 +20,8 @@ public interface GatewayRouteRepository extends JpaRepository<GatewayRouteEntity
     Optional<GatewayRouteEntity> findByIdWithTenant(UUID id);
 
     boolean existsByPathPattern(String pathPattern);
+
+    long countByEnabledTrue();
+
+    long countByTenantIdInAndEnabledTrue(Collection<UUID> tenantIds);
 }

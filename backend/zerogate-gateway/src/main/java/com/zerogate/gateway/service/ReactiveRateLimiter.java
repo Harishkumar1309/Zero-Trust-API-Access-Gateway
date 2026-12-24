@@ -108,8 +108,14 @@ public class ReactiveRateLimiter {
                     long retryAfter = toLong(res.get(2));
                     return new RateLimitResult(allowed == 1L, false, safeReqs, (int) remaining, retryAfter);
                 })
+                .switchIfEmpty(Mono.fromSupplier(() -> {
+                    log.error("Redis rate limiter returned empty response (failClosed={})", failClosed);
+                    return failClosed
+                            ? new RateLimitResult(false, true, safeReqs, 0, 5)
+                            : new RateLimitResult(true, false, safeReqs, safeReqs, 0);
+                }))
                 .onErrorResume(ex -> {
-                    log.error("Redis rate limiter error on key {} (failClosed={}): {}", key, failClosed, ex.getMessage());
+                    log.error("Redis rate limiter error on key {} (failClosed={}): {}", key, failClosed, ex.getClass().getSimpleName());
                     if (failClosed) {
                         return Mono.just(new RateLimitResult(false, true, safeReqs, 0, 5));
                     }

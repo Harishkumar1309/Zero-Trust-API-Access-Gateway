@@ -2,8 +2,10 @@ package com.zerogate.gateway.filter;
 
 import tools.jackson.databind.ObjectMapper;
 import com.zerogate.common.ClientIpResolver;
+import com.zerogate.common.CorrelationIdUtils;
 import com.zerogate.common.CryptoUtils;
 import com.zerogate.common.SsrfValidator;
+import com.zerogate.common.TenantRoleClaimParser;
 import com.zerogate.common.ZeroGateConstants;
 import com.zerogate.common.policy.PolicyEvaluator;
 import com.zerogate.common.policy.PolicySnapshot;
@@ -141,11 +143,9 @@ public class ZeroTrustGatewayFilter implements GlobalFilter, Ordered {
         // Apply security response headers universally
         addSecurityHeaders(exchange.getResponse());
 
-        // Generate/sanitize correlation ID
+        // Generate/sanitize correlation ID and propagate via header + Reactor Context (never ThreadLocal)
         String incomingCorr = request.getHeaders().getFirst(ZeroGateConstants.HEADER_CORRELATION_ID);
-        String correlationId = (incomingCorr != null && incomingCorr.matches("^[a-zA-Z0-9._-]{4,80}$"))
-                ? incomingCorr
-                : UUID.randomUUID().toString();
+        String correlationId = CorrelationIdUtils.resolveOrGenerate(incomingCorr);
         exchange.getResponse().getHeaders().set(ZeroGateConstants.HEADER_CORRELATION_ID, correlationId);
 
         // Management APIs & docs are handled directly by zerogate-management Spring Security
@@ -153,7 +153,11 @@ public class ZeroTrustGatewayFilter implements GlobalFilter, Ordered {
             if (path.startsWith("/api/v1/auth/")) {
                 exchange.getResponse().getHeaders().set(HttpHeaders.CACHE_CONTROL, "no-store");
             }
-            return chain.filter(exchange);
+            ServerHttpRequest withCorr = request.mutate()
+                    .header(ZeroGateConstants.HEADER_CORRELATION_ID, correlationId)
+                    .build();
+            return chain.filter(exchange.mutate().request(withCorr).build())
+                    .contextWrite(ctx -> ctx.put(ZeroGateConstants.HEADER_CORRELATION_ID, correlationId));
         }
 
         // Defend against path traversal & encoded dot-segment attacks before routing
@@ -199,7 +203,8 @@ public class ZeroTrustGatewayFilter implements GlobalFilter, Ordered {
                     }
                     return continueAfterSsrfCheck(cleanExchange, chain, sanitizedRequest, snapshot, route,
                             correlationId, path, method, sourceIp);
-                });
+                })
+                .contextWrite(ctx -> ctx.put(ZeroGateConstants.HEADER_CORRELATION_ID, correlationId));
     }
 
     private Mono<Void> continueAfterSsrfCheck(
@@ -265,9 +270,8 @@ public class ZeroTrustGatewayFilter implements GlobalFilter, Ordered {
                         auth.error(), sourceIp, Map.of("authMethod", auth.authMethod())));
             }
 
-            // 6. Strict Tenant Isolation check
-            if (!auth.roles().contains(ZeroGateConstants.ROLE_PLATFORM_ADMIN)
-                    && !auth.tenantIds().contains(route.tenantId())) {
+            // 6. Strict Tenant Isolation check (derived from validated tenant_roles for JWTs)
+            if (!auth.platformAdmin() && !auth.tenantIds().contains(route.tenantId())) {
                 recordMetric("DENY", "tenant_mismatch");
                 return threatDetector.recordAuthzDeny(route.tenantId(), auth.clientId(), correlationId, sourceIp, path, method)
                         .then(rejectAndAudit(cleanExchange, HttpStatus.FORBIDDEN, route.tenantId(), auth.clientId(),
@@ -277,13 +281,15 @@ public class ZeroTrustGatewayFilter implements GlobalFilter, Ordered {
             }
 
             // 7. Dynamic RBAC + ABAC Policy Evaluation (deterministic, default DENY)
-            // Note: never trust client headers for device trust; only explicit authenticated attributes count
+            // Uses ONLY roles assigned for this specific route tenant (or API_CLIENT for API keys).
+            // Never trust client headers for device trust; only explicit authenticated attributes count.
+            List<String> routeRoles = auth.rolesForTenant(route.tenantId());
             PolicySnapshot.EvaluationRequest evalReq = new PolicySnapshot.EvaluationRequest(
                     route.tenantId(),
                     auth.clientIdentifier(),
                     method,
                     path,
-                    auth.roles(),
+                    routeRoles,
                     false,
                     Map.of("authMethod", auth.authMethod(), "tenantSlug", route.tenantSlug()),
                     Instant.now()
@@ -401,7 +407,8 @@ public class ZeroTrustGatewayFilter implements GlobalFilter, Ordered {
                         return AuthResult.fail("API_KEY", "API key has expired", true);
                     }
                     return new AuthResult(true, "API_KEY", key.clientIdentifier(), key.clientId(),
-                            key.clientIdentifier(), List.of("API_CLIENT"), List.of(key.tenantId()), null, false);
+                            key.clientIdentifier(), false, List.of("API_CLIENT"), List.of(key.tenantId()),
+                            Map.of(), null, false);
                 }
             }
             return AuthResult.fail("API_KEY", "Invalid or revoked API key", true);
@@ -412,7 +419,8 @@ public class ZeroTrustGatewayFilter implements GlobalFilter, Ordered {
             try {
                 ReactiveJwtVerifier.VerifiedPrincipal principal = jwtVerifier.verify(token);
                 return new AuthResult(true, "JWT", principal.subject(), null,
-                        principal.email(), principal.roles(), principal.tenantIds(), null, false);
+                        principal.email(), principal.platformAdmin(), List.of(), principal.tenantIds(),
+                        principal.tenantRoles(), null, false);
             } catch (IllegalArgumentException e) {
                 return AuthResult.fail("JWT", e.getMessage(), false);
             }
@@ -595,13 +603,29 @@ public class ZeroTrustGatewayFilter implements GlobalFilter, Ordered {
             String subject,
             UUID clientId,
             String clientIdentifier,
-            List<String> roles,
+            boolean platformAdmin,
+            List<String> staticRoles,
             List<UUID> tenantIds,
+            Map<UUID, Set<String>> tenantRoles,
             String error,
             boolean invalidApiKey
     ) {
+        List<String> rolesForTenant(UUID tenantId) {
+            if ("API_KEY".equals(authMethod)) {
+                return staticRoles;
+            }
+            Set<String> scoped = TenantRoleClaimParser.rolesForTenant(tenantRoles, tenantId);
+            if (!platformAdmin) {
+                return List.copyOf(scoped);
+            }
+            Set<String> combined = new LinkedHashSet<>();
+            combined.add(ZeroGateConstants.ROLE_PLATFORM_ADMIN);
+            combined.addAll(scoped);
+            return List.copyOf(combined);
+        }
+
         static AuthResult fail(String method, String error, boolean invalidApiKey) {
-            return new AuthResult(false, method, null, null, null, List.of(), List.of(), error, invalidApiKey);
+            return new AuthResult(false, method, null, null, null, false, List.of(), List.of(), Map.of(), error, invalidApiKey);
         }
     }
 }

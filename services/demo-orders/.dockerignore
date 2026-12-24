@@ -1,0 +1,77 @@
+# Version control & CI metadata
+.git
+.gitignore
+.gitattributes
+.github
+
+# Environment files & secrets
+.env
+.env.*
+*.env
+secrets/
+*.pem
+*.key
+*.crt
+*.cer
+*.csr
+*.der
+*.p12
+*.jks
+*.pfx
+*.keystore
+*.truststore
+id_rsa*
+id_ed25519*
+
+# Build outputs & compiled artifacts
+target/
+**/target/
+*.class
+*.jar
+*.war
+*.ear
+.mvn/timing.properties
+hs_err_pid*
+
+# Logs, temporary & backup files
+*.log
+logs/
+*.tmp
+*.bak
+*.orig
+*.swp
+*.swo
+*~
+
+# Local data, database dumps & security reports
+data/
+backups/
+*.dump
+*.sql.gz
+*.sha256
+*.db
+*.sqlite
+*.sqlite3
+sbom/
+trivy-reports/
+
+# Node / test artifacts (if present)
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+coverage/
+**/coverage/
+test-results/
+**/test-results/
+playwright-report/
+**/playwright-report/
+
+# IDE & OS metadata
+.idea/
+.vscode/
+*.iml
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini

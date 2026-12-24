@@ -195,4 +195,55 @@ class ZeroTrustGatewayFilterTest {
         StepVerifier.create(blockedFilter.filter(blockedEx, e -> Mono.empty())).verifyComplete();
         assertThat(blockedEx.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
+
+    @Test
+    void propagatesValidatedCorrelationIdThroughReactiveContextAndUpstreamHeader() {
+        GatewaySnapshot snap = new GatewaySnapshot(1, Instant.now(), null, null, null,
+                List.of(), List.of(), List.of(), List.of(), List.of());
+        ZeroTrustGatewayFilter filter = buildFilter(snap, mock(ReactiveRateLimiter.class));
+
+        var capturedCtx = new java.util.concurrent.atomic.AtomicReference<String>();
+        var capturedHeader = new java.util.concurrent.atomic.AtomicReference<String>();
+        GatewayFilterChain chain = ex -> Mono.deferContextual(ctx -> {
+            capturedCtx.set(ctx.getOrDefault(ZeroGateConstants.HEADER_CORRELATION_ID, null));
+            capturedHeader.set(ex.getRequest().getHeaders().getFirst(ZeroGateConstants.HEADER_CORRELATION_ID));
+            return Mono.empty();
+        });
+
+        // 1. Valid incoming correlation ID preserved
+        var validEx = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/v1/tenants")
+                        .header(ZeroGateConstants.HEADER_CORRELATION_ID, "corr-react-1234")
+                        .build()
+        );
+        StepVerifier.create(filter.filter(validEx, chain)).verifyComplete();
+        assertThat(capturedCtx.get()).isEqualTo("corr-react-1234");
+        assertThat(capturedHeader.get()).isEqualTo("corr-react-1234");
+        assertThat(validEx.getResponse().getHeaders().getFirst(ZeroGateConstants.HEADER_CORRELATION_ID))
+                .isEqualTo("corr-react-1234");
+
+        // 2. Malicious/oversized incoming correlation ID replaced with UUID
+        var badEx = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/v1/tenants")
+                        .header(ZeroGateConstants.HEADER_CORRELATION_ID, "bad".repeat(40))
+                        .build()
+        );
+        StepVerifier.create(filter.filter(badEx, chain)).verifyComplete();
+        assertThat(UUID.fromString(capturedCtx.get())).isNotNull();
+        assertThat(capturedHeader.get()).isEqualTo(capturedCtx.get());
+        assertThat(badEx.getResponse().getHeaders().getFirst(ZeroGateConstants.HEADER_CORRELATION_ID))
+                .isEqualTo(capturedCtx.get());
+    }
+
+    @Test
+    void httpClientCustomizerConfiguresConnectAndResponseTimeouts() {
+        var cfg = new com.zerogate.gateway.config.GatewayHttpClientConfig();
+        var customizer = cfg.ssrfSafeHttpClientCustomizer("demo-users", false, "http://management:8083", 3000, 12);
+        var customized = customizer.customize(reactor.netty.http.client.HttpClient.create());
+        assertThat((Object) customized.configuration().options().get(io.netty.channel.ChannelOption.CONNECT_TIMEOUT_MILLIS))
+                .isEqualTo(3000);
+        assertThat(customized.configuration().responseTimeout())
+                .isEqualTo(java.time.Duration.ofSeconds(12));
+        assertThat(customized.configuration().followRedirectPredicate()).isNull();
+    }
 }

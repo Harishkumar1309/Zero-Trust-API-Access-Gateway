@@ -2,6 +2,7 @@ package com.zerogate.gateway.config;
 
 import com.zerogate.common.SsrfValidator;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import org.springframework.beans.factory.annotation.Value;
@@ -13,6 +14,7 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Set;
@@ -34,7 +36,9 @@ public class GatewayHttpClientConfig {
     public HttpClientCustomizer ssrfSafeHttpClientCustomizer(
             @Value("${zerogate.security.allowed-upstream-hosts:demo-users,demo-orders,localhost,127.0.0.1}") String allowedHostsCsv,
             @Value("${zerogate.security.allow-loopback-upstreams:true}") boolean allowLoopback,
-            @Value("${MANAGEMENT_API_URI:http://localhost:8083}") String managementApiUri
+            @Value("${MANAGEMENT_API_URI:http://localhost:8083}") String managementApiUri,
+            @Value("${zerogate.http.connect-timeout-ms:5000}") int connectTimeoutMs,
+            @Value("${zerogate.http.response-timeout-seconds:15}") long responseTimeoutSeconds
     ) {
         Set<String> allowed = Arrays.stream(allowedHostsCsv.split(","))
                 .map(String::trim)
@@ -51,8 +55,12 @@ public class GatewayHttpClientConfig {
         } catch (IllegalArgumentException ignored) {}
 
         SsrfSafeAddressResolverGroup resolverGroup = new SsrfSafeAddressResolverGroup(allowed, allowLoopback);
+        int safeConnectMs = Math.max(connectTimeoutMs, 500);
+        Duration safeResponseTimeout = Duration.ofSeconds(Math.max(responseTimeoutSeconds, 1));
 
         return httpClient -> httpClient
+                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, safeConnectMs)
+                .responseTimeout(safeResponseTimeout)
                 .followRedirect(false)
                 .resolver(resolverGroup)
                 .doOnChannelInit((obs, ch, remoteAddr) -> ch.pipeline().addFirst(

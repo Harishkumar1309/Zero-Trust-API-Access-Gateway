@@ -24,6 +24,9 @@ public class ThreatAlertEntity {
     @Column(name = "source_ip", length = 64)
     private String sourceIp;
 
+    @Column(name = "stream_record_id", length = 64)
+    private String streamRecordId;
+
     @Column(name = "threat_type", nullable = false, length = 64)
     private String threatType;
 
@@ -62,6 +65,8 @@ public class ThreatAlertEntity {
     public void setCorrelationId(String correlationId) { this.correlationId = correlationId; }
     public String getSourceIp() { return sourceIp; }
     public void setSourceIp(String sourceIp) { this.sourceIp = sourceIp; }
+    public String getStreamRecordId() { return streamRecordId; }
+    public void setStreamRecordId(String streamRecordId) { this.streamRecordId = streamRecordId; }
     public String getThreatType() { return threatType; }
     public void setThreatType(String threatType) { this.threatType = threatType; }
     public String getSeverity() { return severity; }

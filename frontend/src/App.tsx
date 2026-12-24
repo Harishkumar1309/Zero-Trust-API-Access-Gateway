@@ -1,19 +1,21 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { Layout } from './components/Layout';
 import { LoadingState } from './components/ui';
 import { LoginPage } from './pages/LoginPage';
-import { OverviewPage } from './pages/OverviewPage';
-import { ApiClientsPage } from './pages/ApiClientsPage';
-import { PoliciesPage } from './pages/PoliciesPage';
-import { PolicySimulatorPage } from './pages/PolicySimulatorPage';
-import { RoutesPage } from './pages/RoutesPage';
-import { TenantsPage } from './pages/TenantsPage';
-import { SecurityEventsPage } from './pages/SecurityEventsPage';
-import { ThreatsPage } from './pages/ThreatsPage';
-import { RateLimitsPage } from './pages/RateLimitsPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { NotFoundPage } from './pages/NotFoundPage';
+
+const OverviewPage = React.lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const ApiClientsPage = React.lazy(() => import('./pages/ApiClientsPage').then((m) => ({ default: m.ApiClientsPage })));
+const PoliciesPage = React.lazy(() => import('./pages/PoliciesPage').then((m) => ({ default: m.PoliciesPage })));
+const PolicySimulatorPage = React.lazy(() => import('./pages/PolicySimulatorPage').then((m) => ({ default: m.PolicySimulatorPage })));
+const RoutesPage = React.lazy(() => import('./pages/RoutesPage').then((m) => ({ default: m.RoutesPage })));
+const TenantsPage = React.lazy(() => import('./pages/TenantsPage').then((m) => ({ default: m.TenantsPage })));
+const SecurityEventsPage = React.lazy(() => import('./pages/SecurityEventsPage').then((m) => ({ default: m.SecurityEventsPage })));
+const ThreatsPage = React.lazy(() => import('./pages/ThreatsPage').then((m) => ({ default: m.ThreatsPage })));
+const RateLimitsPage = React.lazy(() => import('./pages/RateLimitsPage').then((m) => ({ default: m.RateLimitsPage })));
+const SettingsPage = React.lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean }> {
   constructor(props: { children: React.ReactNode }) {
@@ -56,28 +58,30 @@ export function App() {
     <ErrorBoundary>
       <AuthProvider>
         <BrowserRouter>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route
-              element={
-                <ProtectedRoute>
-                  <Layout />
-                </ProtectedRoute>
-              }
-            >
-              <Route path="/" element={<OverviewPage />} />
-              <Route path="/clients" element={<ApiClientsPage />} />
-              <Route path="/policies" element={<PoliciesPage />} />
-              <Route path="/simulator" element={<PolicySimulatorPage />} />
-              <Route path="/routes" element={<RoutesPage />} />
-              <Route path="/tenants" element={<TenantsPage />} />
-              <Route path="/events" element={<SecurityEventsPage />} />
-              <Route path="/threats" element={<ThreatsPage />} />
-              <Route path="/rate-limits" element={<RateLimitsPage />} />
-              <Route path="/settings" element={<SettingsPage />} />
-            </Route>
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          <Suspense fallback={<div className="min-h-screen flex items-center justify-center"><LoadingState label="Loading console..." /></div>}>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route
+                element={
+                  <ProtectedRoute>
+                    <Layout />
+                  </ProtectedRoute>
+                }
+              >
+                <Route path="/" element={<OverviewPage />} />
+                <Route path="/clients" element={<ApiClientsPage />} />
+                <Route path="/policies" element={<PoliciesPage />} />
+                <Route path="/simulator" element={<PolicySimulatorPage />} />
+                <Route path="/routes" element={<RoutesPage />} />
+                <Route path="/tenants" element={<TenantsPage />} />
+                <Route path="/events" element={<SecurityEventsPage />} />
+                <Route path="/threats" element={<ThreatsPage />} />
+                <Route path="/rate-limits" element={<RateLimitsPage />} />
+                <Route path="/settings" element={<SettingsPage />} />
+              </Route>
+              <Route path="*" element={<NotFoundPage />} />
+            </Routes>
+          </Suspense>
         </BrowserRouter>
       </AuthProvider>
     </ErrorBoundary>

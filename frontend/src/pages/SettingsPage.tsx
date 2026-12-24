@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, Server, Shield } from 'lucide-react';
 import { api, getErrorMessage } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
@@ -15,34 +15,81 @@ import {
 } from '../components/ui';
 
 export const SettingsPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
+  const roles = Array.isArray(user?.roles)
+    ? user.roles.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+    : [];
+  const isPlatformAdmin = roles.includes('PLATFORM_ADMIN');
+  const userId = user?.id ?? null;
+
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
 
-  const loadHealth = async () => {
+  const healthRequestIdRef = useRef(0);
+  const sessionVersionRef = useRef(0);
+  const syncInFlightRef = useRef(false);
+
+  const loadHealth = useCallback(async () => {
+    if (authLoading || !userId) return;
+    const requestId = ++healthRequestIdRef.current;
     try {
       const { data } = await api.get<SystemHealth>('/system/health');
+      if (requestId !== healthRequestIdRef.current) return;
       setHealth(data);
     } catch (err) {
+      if (requestId !== healthRequestIdRef.current) return;
       setError(getErrorMessage(err));
     }
-  };
+  }, [authLoading, userId]);
 
   useEffect(() => {
+    sessionVersionRef.current += 1;
+    healthRequestIdRef.current += 1;
+    syncInFlightRef.current = false;
+    setSyncing(false);
+    setError(null);
+    setNotice(null);
+    setHealth(null);
+
+    if (authLoading || !userId) {
+      return;
+    }
+
     void loadHealth();
-  }, []);
+    return () => {
+      sessionVersionRef.current += 1;
+      healthRequestIdRef.current += 1;
+      syncInFlightRef.current = false;
+    };
+  }, [authLoading, userId, isPlatformAdmin, loadHealth]);
 
   const syncSnapshot = async () => {
+    if (authLoading || !userId || !isPlatformAdmin || syncInFlightRef.current) {
+      return;
+    }
+    const sessionVersion = sessionVersionRef.current;
+    syncInFlightRef.current = true;
+    setSyncing(true);
+    setError(null);
+    setNotice(null);
     try {
       await api.post('/system/sync-snapshot');
+      if (sessionVersion !== sessionVersionRef.current) return;
       setNotice('Control-plane snapshot re-published to Redis and gateway nodes.');
       await loadHealth();
     } catch (err) {
+      if (sessionVersion !== sessionVersionRef.current) return;
       setError(getErrorMessage(err));
+    } finally {
+      if (sessionVersion === sessionVersionRef.current) {
+        syncInFlightRef.current = false;
+        setSyncing(false);
+      }
     }
   };
 
@@ -69,9 +116,21 @@ export const SettingsPage: React.FC = () => {
         title="Settings & System Health"
         description="Account security, password rotation, gateway snapshot control, and infrastructure diagnostics."
         actions={
-          <Button variant="secondary" size="sm" onClick={() => void syncSnapshot()}>
-            <RefreshCw className="w-3.5 h-3.5" /> Force Gateway Sync
-          </Button>
+          authLoading || !userId ? undefined : isPlatformAdmin ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={syncing}
+              disabled={syncing}
+              onClick={() => void syncSnapshot()}
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Force Gateway Sync
+            </Button>
+          ) : (
+            <span className="text-xs text-slate-500">
+              Platform admin required for gateway snapshot sync
+            </span>
+          )
         }
       />
 
@@ -90,7 +149,7 @@ export const SettingsPage: React.FC = () => {
             <div className="col-span-2">
               <span className="text-slate-500 block mb-1">Assigned Roles</span>
               <div className="flex flex-wrap gap-1.5">
-                {user?.roles.map((r) => <Badge key={r} variant="info" mono>{r}</Badge>)}
+                {roles.map((r) => <Badge key={r} variant="info" mono>{r}</Badge>)}
               </div>
             </div>
           </div>
